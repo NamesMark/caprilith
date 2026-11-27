@@ -19,7 +19,7 @@ can inspect one startup and exit the main loop without a screenshot."
   ;; single-instance registration until the desktop owns that policy.
   (let ((application (gtk:make-application
                       :application-id "org.autolith.caprilith"
-                      :flags           gio:+application-flags-non-unique+)))
+                      :flags          gio:+application-flags-non-unique+)))
     (gtk:connect application "activate"
                  (lambda (application)
                    (let ((window (gtk:make-application-window
