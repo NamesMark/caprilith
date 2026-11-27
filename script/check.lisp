@@ -7,6 +7,13 @@
 (defvar *check-script-library-mode* nil
   "Bind true when loading CLI helpers without running the command.")
 
+(defparameter *check-test-system*
+  (let ((name (uiop:getenv "AUTOLITH_TEST_SYSTEM")))
+    (if (and name (plusp (length name)))
+        (intern (string-upcase name) '#:keyword)
+        :autolith/tests))
+  "The test system this runner loads; script/check-desktop selects its own.")
+
 (define-condition check-error (error)
   ((message :initarg :message :reader check-error-message
             :documentation "The actionable CLI or worker failure."))
@@ -529,7 +536,7 @@ that start fresh Autolith processes. Private XDG roots isolate user preferences.
   (uiop:symbol-call '#:ls-flock '#:call-with-file-lock
                     (check--test-load-lock-pathname source-root)
                     (lambda ()
-                      (asdf:load-system :autolith/tests))))
+                      (asdf:load-system *check-test-system*))))
 
 (defun check--load-tests (source-root &key build-sandbox source-checks-p)
   "Load the test system and runtime libraries, and cheque with SOURCE-CHECKS-P; return the setup pathname."

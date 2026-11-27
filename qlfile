@@ -17,6 +17,9 @@ ql yason 2026-01-01
 git agentcomms https://github.com/lambda-symbolics/agentcomms.git :ref 8ff323fc62ae68fb605bcc89d6b95c9d7355d12c
 git fetch-gist https://github.com/lambda-symbolics/fetch-gist.git :ref d1ce830ef9b53c57b9c40a80b028ba8f2b2e3292
 git cl-colorist https://github.com/lambda-symbolics/cl-colorist.git :ref ea7dc43e58a5bf5c9ccb1288298ac666973ec8a0
+git cl-glib https://github.com/bohonghuang/cl-glib.git :ref 31d8d33d604edcf8b3b258e4c9630dae64d51239
+git cl-gobject-introspection-wrapper https://github.com/bohonghuang/cl-gobject-introspection-wrapper.git :ref 59d738634404943bc61bf891badb93dfcbced4e4
+git cl-gtk4 https://github.com/bohonghuang/cl-gtk4.git :ref b3e69daf2f96e69881b053046bbe8544a54e087f
 git cl+ssl https://github.com/cl-plus-ssl/cl-plus-ssl.git :ref d7a92f9ed0cbae10f07b1b9a9c3c5cc179798748
 git clinedi https://github.com/lambda-symbolics/clinedi.git :ref ee42e984709d1280b8240c957a999f01435724bf
 git clermaid https://github.com/lambda-symbolics/clermaid.git :ref 7a4497aff7514134dd69ab28b7d07c06335b7852

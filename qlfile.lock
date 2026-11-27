@@ -74,6 +74,18 @@
  (:class qlot/source/git:source-git
   :initargs (:remote-url "https://github.com/lambda-symbolics/cl-colorist.git" :ref "ea7dc43e58a5bf5c9ccb1288298ac666973ec8a0")
   :version "git-ea7dc43e58a5bf5c9ccb1288298ac666973ec8a0"))
+("cl-glib" .
+ (:class qlot/source/git:source-git
+  :initargs (:remote-url "https://github.com/bohonghuang/cl-glib.git" :ref "31d8d33d604edcf8b3b258e4c9630dae64d51239")
+  :version "git-31d8d33d604edcf8b3b258e4c9630dae64d51239"))
+("cl-gobject-introspection-wrapper" .
+ (:class qlot/source/git:source-git
+  :initargs (:remote-url "https://github.com/bohonghuang/cl-gobject-introspection-wrapper.git" :ref "59d738634404943bc61bf891badb93dfcbced4e4")
+  :version "git-59d738634404943bc61bf891badb93dfcbced4e4"))
+("cl-gtk4" .
+ (:class qlot/source/git:source-git
+  :initargs (:remote-url "https://github.com/bohonghuang/cl-gtk4.git" :ref "b3e69daf2f96e69881b053046bbe8544a54e087f")
+  :version "git-b3e69daf2f96e69881b053046bbe8544a54e087f"))
 ("cl+ssl" .
  (:class qlot/source/git:source-git
   :initargs (:remote-url "https://github.com/cl-plus-ssl/cl-plus-ssl.git" :ref "d7a92f9ed0cbae10f07b1b9a9c3c5cc179798748")

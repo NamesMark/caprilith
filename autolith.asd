@@ -668,6 +668,24 @@
                              (declare (ignore operation component))
                              (uiop:symbol-call '#:autolith '#:run-tests)))
 
+(asdf:defsystem #:autolith/desktop
+  :description             "Optional GTK4 desktop for Caprilith."
+  :depends-on              (#:autolith #:cl-gtk4)
+  :default-component-class autolith-source-file
+  :serial                  t
+  :components              ((:file "src/desktop/application")))
+
+(asdf:defsystem #:autolith/desktop/tests
+  :description             "Autolith desktop application boundary checks."
+  :depends-on              (#:autolith/desktop #:autolith/tests)
+  :default-component-class autolith-source-file
+  :serial                  t
+  :components              ((:file "tests/desktop/application-tests")
+                            (:file "tests/desktop/tests"))
+  :perform                 (asdf:test-op (operation component)
+                             (declare (ignore operation component))
+                             (uiop:symbol-call '#:autolith '#:run-tests :suites '("desktop"))))
+
 (asdf:defsystem #:autolith/structural
   :description             "Optional structural code queries and revision-aware rewrites."
   :depends-on              (#:autolith #:clasted/ast-grep)

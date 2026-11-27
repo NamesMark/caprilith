@@ -31,6 +31,15 @@
   "Run one shard from its source-matched, already loaded test image."
   (handler-case
       (progn
+        ;; SBCL-GENERATIONS neither runs UIOP's dump hooks before saving nor
+        ;; its restore hooks on boot. Drop the GObject Introspection namespace
+        ;; cache compiled into the image, then let the restore hooks require
+        ;; those namespaces again against this process's typelib repository.
+        (let* ((package (find-package :gir))
+               (cache   (and package (find-symbol "*NAMESPACE-CACHE*" package))))
+          (when cache
+            (setf (symbol-value cache) (make-hash-table :test #'equal))))
+        (uiop:call-image-restore-hook)
         (unless (= (length arguments) 3)
           (check--fail "The test image needs SOURCE-ROOT REQUEST RESULT."))
         (let ((source-root (uiop:ensure-directory-pathname (pathname (first arguments)))))
