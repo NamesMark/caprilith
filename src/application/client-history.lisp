@@ -205,6 +205,77 @@
                   (list (list* :ui :operation ':transcript-history fields)) state)))
       (channel-presentation-replay presentation)))
 
+;;;; -- Structured Conversation History --
+
+;;; A structured client reads semantic records, never the terminal's rendered
+;;; :ui packets. The page keeps the native frame's scalar budget with room for
+;;; its keys.
+
+(defparameter *application-client-conversation-history-limit* 200
+  "Maximum semantic records in one structured client history page.")
+
+(defparameter *application-client-conversation-history-character-limit* 196608
+  "Maximum semantic text in one structured client history page.")
+
+(-> application-client-conversation-history--record (list) list)
+(defun application-client-conversation-history--record (record)
+  "Project durable RECORD as a semantic client value, not terminal rendering."
+  (let ((properties (rest record)))
+    (list :sequence (application--record-sequence record)
+          :kind     (first record)
+          :role     (getf properties :role)
+          :text     (conversation-record-search-text record))))
+
+(-> application-client-conversation-history
+    (application &key (:conversation (option string))
+                 (:before-sequence (option integer))
+                 (:limit (option integer)))
+    list)
+(defun application-client-conversation-history
+    (application &key conversation before-sequence (limit 200))
+  "Return one bounded page of the channel's semantic durable history.
+
+  Records arrive oldest first and CURSOR names the oldest one. A request before
+  the cursor continues without overlap. No terminal :ui packet is produced."
+  (let ((current (and (slot-boundp application 'conversation)
+                      (application-conversation application))))
+    (unless current
+      (error 'application-client-unavailable :reason "The channel has no conversation."))
+    (unless (and (or (null conversation)
+                     (equal conversation (conversation-identifier current)))
+                 (or (null before-sequence) (typep before-sequence '(integer 1)))
+                 (typep limit '(integer 1)))
+      (error 'application-client-unavailable
+             :reason "The conversation history page bounds are invalid."))
+    (let ((count (min limit *application-client-conversation-history-limit*)))
+      (with-recursive-lock-held ((application-render-lock application))
+        (with-recursive-lock-held ((conversation-append-lock current))
+          (multiple-value-bind (records candidate-count)
+              (application--history-page-records
+               application (or before-sequence (application-client-history--cut application))
+               count)
+            (let ((selected  nil)
+                  (remaining *application-client-conversation-history-character-limit*)
+                  (cursor    nil))
+              (dolist (record (reverse records))
+                (let* ((semantic (application-client-conversation-history--record record))
+                       (text     (getf semantic :text))
+                       (size     (if text (length text) 0)))
+                  (when (> size remaining)
+                    (if selected
+                        (return)
+                        (let ((bounded (bounded-string text :limit remaining)))
+                          (setf (getf semantic :text) bounded
+                                size (length bounded)))))
+                  (decf remaining size)
+                  (setf cursor (getf semantic :sequence))
+                  (push semantic selected)))
+              (list :conversation (conversation-identifier current)
+                    :records      selected
+                    :cursor       cursor
+                    :more-p       (or (> candidate-count count)
+                                      (< (length selected) (length records)))))))))))
+
 (-> application-client-history-load (application &key (:conversation string) (:before-sequence integer)) list)
 (defun application-client-history-load (application &key conversation before-sequence)
   "Return one bounded durable page in a correlated reply, outside the view's event queue.

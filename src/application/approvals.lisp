@@ -19,6 +19,11 @@
     :reader        channel-approval-choices
     :type          list
     :documentation "The choices an answer may pick: each item's value, or else its name.")
+   (presentation
+    :initform      nil
+    :accessor      channel-approval-presentation
+    :type          (option list)
+    :documentation "The authoritative approval fields clients receive and snapshots report.")
    (answer
     :initform      nil
     :accessor      channel-approval-answer
@@ -50,6 +55,27 @@
   "Return CHOICE as the lowercase text clients name it by."
   (and choice (string-downcase choice)))
 
+(-> application--approval-presentation
+    (channel-approval keyword string string list list) list)
+(defun application--approval-presentation (approval kind title entry items choices)
+  "Return the fields describing APPROVAL to clients."
+  (list :id      (channel-approval-identifier approval)
+        :kind    kind
+        :title   title
+        :entry   entry
+        :options (mapcar (lambda (item value)
+                           (list :value       (application--approval-wire-value value)
+                                 :description (getf item :description)))
+                         items choices)))
+
+(-> application-client-approval-snapshot (application) (option list))
+(defun application-client-approval-snapshot (application)
+  "Return the authoritative pending approval as clients see it, or NIL when none waits."
+  (let ((hub (application-client-hub application)))
+    (with-lock-held ((client-hub-lock hub))
+      (let ((approval (client-hub-approval hub)))
+        (and approval (copy-tree (channel-approval-presentation approval)))))))
+
 (-> application-select-approval
     (application &key (:kind keyword) (:title string) (:items list) (:entry string))
     (or null string keyword))
@@ -67,19 +93,11 @@ turn is cancelled, or nobody is left to answer."
          (choices  (mapcar (lambda (item) (or (getf item :value) (getf item :name))) items))
          (approval (make-instance 'channel-approval :choices choices))
          (choice   nil))
-    (with-lock-held ((client-hub-lock hub))
-      (setf (client-hub-approval hub) approval))
-    (application-clients-publish
-     application
-     (list :approval
-           :id      (channel-approval-identifier approval)
-           :kind    kind
-           :title   title
-           :entry   entry
-           :options (mapcar (lambda (item value)
-                              (list :value       (application--approval-wire-value value)
-                                    :description (getf item :description)))
-                            items choices)))
+    (let ((fields (application--approval-presentation approval kind title entry items choices)))
+      (setf (channel-approval-presentation approval) (copy-tree fields))
+      (with-lock-held ((client-hub-lock hub))
+        (setf (client-hub-approval hub) approval))
+      (application-clients-publish application (list* :approval fields)))
     (unwind-protect
          (setf choice
                (if (and ui (terminal-interactive-p (terminal-ui-terminal ui)))

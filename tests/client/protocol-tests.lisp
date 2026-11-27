@@ -131,6 +131,159 @@
                       "a client that disconnects leaves the channel")))))
   nil)
 
+(-> test-client-conversation-history-structured () null)
+(defun test-client-conversation-history-structured ()
+  "Test a non-presenting client pages ordered semantic history without terminal frames."
+  (client-protocol-tests--call
+   (lambda (application entry)
+     (let* ((conversation (application-conversation application))
+            (identifier   (conversation-identifier conversation))
+            (connection   (world-terminal-client-connect
+                           entry :name "history snapshot"
+                           :arguments '(:presents-p nil))))
+       (labels ((append-message (text)
+                  "Append TEXT durably and return its sequence."
+                  (application--record-sequence
+                   (nth-value 1 (conversation-append-user-message conversation text))))
+
+                (page (limit &optional before)
+                  "Read one semantic history page through the native method."
+                  (let* ((reply (if before
+                                    (world-terminal-client-call
+                                     connection ':conversation-history
+                                     :conversation identifier :before-sequence before
+                                     :limit        limit)
+                                    (world-terminal-client-call
+                                     connection ':conversation-history
+                                     :conversation identifier :limit limit)))
+                         (outcome (getf reply :result)))
+                    (test-assert (eq (getf outcome :outcome) ':ok)
+                                 "the native conversation history method answers")
+                    (getf outcome :value)))
+
+                (terminal-frame-p (value)
+                  "Return whether VALUE carries a terminal :ui packet."
+                  (cond ((eq value :ui) t)
+                        ((consp value) (or (terminal-frame-p (first value))
+                                           (terminal-frame-p (rest value))))
+                        (t nil))))
+         (unwind-protect
+              (let* ((first-sequence
+                       (append-message "first history words"))
+                     (second-sequence
+                       (append-message "second history words"))
+                     (third-sequence
+                       (append-message "third history words"))
+                     (first-page (page 2))
+                     (records    (getf first-page :records)))
+                (test-assert (equal (getf first-page :conversation) identifier)
+                             "the page names its conversation")
+                (test-assert
+                 (equal (mapcar (lambda (record) (getf record :sequence)) records)
+                        (list second-sequence third-sequence))
+                 "semantic records arrive oldest first within the page")
+                (test-assert
+                 (equal (mapcar (lambda (record) (getf record :text)) records)
+                        '("second history words" "third history words"))
+                 "records carry their stored text")
+                (test-assert
+                 (every (lambda (record)
+                          (and (eq (getf record :kind) ':message)
+                               (eq (getf record :role) ':user)))
+                        records)
+                 "records carry their semantic kind and role")
+                (test-assert (not (terminal-frame-p first-page))
+                             "structured history carries no terminal :ui packet")
+                (test-assert (and (equal (getf first-page :cursor) second-sequence)
+                                  (getf first-page :more-p))
+                             "the cursor names the oldest record of the page")
+                (let* ((second-page (page 2 (getf first-page :cursor)))
+                       (older       (getf second-page :records)))
+                  (test-assert
+                   (equal (mapcar (lambda (record) (getf record :sequence)) older)
+                          (list first-sequence))
+                   "the next page continues below the cursor")
+                  (test-assert
+                   (null (intersection (mapcar (lambda (record) (getf record :sequence))
+                                               records)
+                                       (mapcar (lambda (record) (getf record :sequence))
+                                               older)))
+                   "consecutive pages do not overlap")
+                  (test-assert (not (getf second-page :more-p))
+                               "the final page reports no more history")))
+           (world-terminal-client-close connection))))))
+  nil)
+
+(-> test-client-approval-snapshot-fresh () null)
+(defun test-client-approval-snapshot-fresh ()
+  "Test a fresh non-presenting client reads and settles the authoritative approval."
+  (client-protocol-tests--call
+   (lambda (application entry)
+     (let* ((hub        (application-client-hub application))
+            (lock       (make-lock "approval snapshot test"))
+            (published  nil)
+            (connection (world-terminal-client-connect
+                         entry :name "approval snapshot"
+                         :arguments '(:presents-p nil)
+                         :event-function
+                         (lambda (event)
+                           (when (eq (first event) ':approval)
+                             (with-lock-held (lock) (setf published event))))))
+            (choice     nil)
+            (asker      nil))
+       (unwind-protect
+            (progn
+              (setf asker
+                    (make-thread
+                     (lambda ()
+                       (setf choice
+                             (application-select-approval
+                              application
+                              :kind  ':command
+                              :title "run true"
+                              :entry "Run true"
+                              :items (list (list :name "once" :description "allow once")
+                                           (list :name "deny" :description "deny")))))
+                     :name "approval snapshot asker"))
+              (test-assert
+               (task-tests--wait-until
+                (lambda ()
+                  (with-lock-held ((client-hub-lock hub))
+                    (not (null (client-hub-approval hub)))))
+                10)
+               "the channel holds one pending approval")
+              (test-assert
+               (task-tests--wait-until
+                (lambda () (with-lock-held (lock) (not (null published))))
+                10)
+               "the pending approval reaches attached clients")
+              (let* ((reply    (world-terminal-client-call connection ':approval-snapshot))
+                     (outcome  (getf reply :result))
+                     (snapshot (getf outcome :value)))
+                (test-assert
+                 (and (eq (getf outcome :outcome) ':ok)
+                      (every (lambda (key)
+                               (equal (getf snapshot key) (getf (rest published) key)))
+                             '(:id :kind :title :entry :options)))
+                 "a fresh client reads the same approval the channel published")
+                (test-assert
+                 (getf (world-terminal-client-call connection ':answer
+                                                   :approval (getf snapshot :id)
+                                                   :value    "once")
+                       :accepted-p)
+                 "the snapshot's identifier answers the live approval"))
+              (join-thread asker)
+              (test-assert (equal choice "once")
+                           "the approval settles with the client's choice")
+              (let* ((reply   (world-terminal-client-call connection ':approval-snapshot))
+                     (outcome (getf reply :result)))
+                (test-assert (and (eq (getf outcome :outcome) ':ok)
+                                  (null (getf outcome :value)))
+                             "a settled approval leaves no snapshot")))
+         (when connection (world-terminal-client-close connection))
+         (when asker (join-thread asker))))))
+  nil)
+
 (-> client-protocol-tests--call (function) null)
 (defun client-protocol-tests--call (function)
   "Call FUNCTION with a hosted application and its endpoint record."

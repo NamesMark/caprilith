@@ -803,6 +803,8 @@
 
 (define-test-suite client-protocol
   test-client-protocol-channel
+  test-client-conversation-history-structured
+  test-client-approval-snapshot-fresh
   test-client-operation-admission
   test-client-operation-catalog-authority
   test-client-subscription-exact-completion
