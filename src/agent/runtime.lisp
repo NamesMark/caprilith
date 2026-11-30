@@ -68,7 +68,13 @@
     :initform      nil
     :reader        callback-agent-observer-client-evaluation-callback
     :type          (option function)
-    :documentation "The optional function evaluating forms in the attached client's image."))
+    :documentation "The optional function evaluating forms in the attached client's image.")
+   (capture-screen-callback
+    :initarg       :capture-screen-callback
+    :initform      nil
+    :reader        callback-agent-observer-capture-screen-callback
+    :type          (option function)
+    :documentation "The optional function capturing one screen image beneath the supplied artifact root."))
   (:documentation "An agent observer implemented by ordinary terminal-facing callbacks."))
 
 (defclass serialized-agent-observer (agent-observer)
@@ -259,14 +265,45 @@ messages return NIL and use the agent's normal append path."))
   (:documentation "Return :ALLOW or :DENY for external TOOL and ARGUMENTS."))
 
 (defgeneric agent-observer-evaluate-on-client
-    (observer sources &key restart-name restart-value-source)
+    (observer sources &key restart-name restart-value-source target)
   (:documentation "Evaluate SOURCES in the image of the client OBSERVER presents to.
 
 Return the rendered output and values, or signal CLIENT-EVALUATION-ERROR.
-RESTART-NAME and RESTART-VALUE-SOURCE retry a failure as self.eval does."))
+RESTART-NAME and RESTART-VALUE-SOURCE retry a failure as self.eval does.
+TARGET is :CLIENT or :DESKTOP, as self.eval names it."))
+
+(defgeneric agent-observer-capture-screen (observer artifact-root &key cancelled-p)
+  (:documentation
+   "Capture one prepared screen image beneath ARTIFACT-ROOT through OBSERVER.
+
+Return the prepared IMAGE-ATTACHMENT, or NIL for a normal cancellation or
+refusal. Signal CLIENT-CAPTURE-ERROR when no desktop or more than one can
+capture. CANCELLED-P returns true when the waiting capture should stop."))
 
 (defgeneric agent-observer-call-with-tool-execution (observer identifier function)
   (:documentation "Call tool FUNCTION within OBSERVER's execution ownership and bindings."))
+
+(defmethod agent-observer-capture-screen
+    ((observer agent-observer) artifact-root &key cancelled-p)
+  "Refuse capture: an agent presenting to nobody has no desktop to ask."
+  (declare (ignore observer artifact-root cancelled-p))
+  (error 'client-capture-error
+         :code    ':no-client
+         :message "No attached desktop supports screen capture."))
+
+(defmethod agent-observer-capture-screen
+    ((observer callback-agent-observer) artifact-root &key cancelled-p)
+  "Capture through OBSERVER's callback, refusing when absent."
+  (if-let ((callback
+             (callback-agent-observer-capture-screen-callback observer)))
+    (funcall callback artifact-root :cancelled-p cancelled-p)
+    (call-next-method)))
+
+(defmethod agent-observer-capture-screen
+    ((observer serialized-agent-observer) artifact-root &key cancelled-p)
+  "Forward capture to OBSERVER's delegate without holding the callback lock through the wait."
+  (agent-observer-capture-screen (serialized-agent-observer-delegate observer)
+                                 artifact-root :cancelled-p cancelled-p))
 
 (defmethod agent-observer-call-with-tool-execution ((observer agent-observer) identifier function)
   "Run a native tool without extra presentation-specific execution state."
@@ -388,28 +425,37 @@ RESTART-NAME and RESTART-VALUE-SOURCE retry a failure as self.eval does."))
       ':deny))
 
 (defmethod agent-observer-evaluate-on-client
-    (observer (sources list) &key restart-name restart-value-source)
+    (observer (sources list) &key restart-name restart-value-source target)
   "Refuse: an agent presenting to nobody has no client to ask."
-  (declare (ignore observer sources restart-name restart-value-source))
+  (declare (ignore observer sources restart-name restart-value-source target))
   (error 'client-evaluation-error
          :code    ':no-client
          :message "No attached client evaluates Lisp. Use target server, or attach a terminal."))
 
 (defmethod agent-observer-evaluate-on-client
-    ((observer callback-agent-observer) (sources list) &key restart-name restart-value-source)
+    ((observer callback-agent-observer) (sources list)
+     &key restart-name restart-value-source target)
   "Evaluate SOURCES through OBSERVER's callback, refusing when absent."
   (if-let ((callback (callback-agent-observer-client-evaluation-callback observer)))
-      (funcall callback sources
-               :restart-name         restart-name
-               :restart-value-source restart-value-source)
+      ;; Old callbacks keep their arity for the unchanged client target.
+      (if (eq (or target ':client) ':client)
+          (funcall callback sources
+                   :restart-name         restart-name
+                   :restart-value-source restart-value-source)
+          (funcall callback sources
+                   :restart-name         restart-name
+                   :restart-value-source restart-value-source
+                   :target               target))
       (call-next-method)))
 
 (defmethod agent-observer-evaluate-on-client
-    ((observer serialized-agent-observer) (sources list) &key restart-name restart-value-source)
+    ((observer serialized-agent-observer) (sources list)
+     &key restart-name restart-value-source target)
   "Forward SOURCES to OBSERVER's delegate without holding the callback lock through the wait."
   (agent-observer-evaluate-on-client (serialized-agent-observer-delegate observer) sources
                                      :restart-name         restart-name
-                                     :restart-value-source restart-value-source))
+                                     :restart-value-source restart-value-source
+                                     :target               target))
 
 (defmethod agent-observer-text
     ((observer serialized-agent-observer) (text string))
@@ -501,12 +547,14 @@ recorded as automatic input that the transcript shows as that operation."
      (:pending-operations-callback (option function))
      (:command-authorization-callback (option function))
      (:tool-authorization-callback (option function))
-     (:client-evaluation-callback (option function)))
+     (:client-evaluation-callback (option function))
+     (:capture-screen-callback (option function)))
     callback-agent-observer)
 (defun callback-agent-observer-create
     (&key text-callback reasoning-callback status-callback steering-callback
       steering-persisted-callback steering-entry-callback pending-operations-callback
-      command-authorization-callback tool-authorization-callback client-evaluation-callback)
+      command-authorization-callback tool-authorization-callback client-evaluation-callback
+      capture-screen-callback)
   "Create an observer backed by optional presentation callbacks."
   (make-instance 'callback-agent-observer
                  :text-callback                  text-callback
@@ -518,7 +566,8 @@ recorded as automatic input that the transcript shows as that operation."
                  :pending-operations-callback    pending-operations-callback
                  :command-authorization-callback command-authorization-callback
                  :tool-authorization-callback    tool-authorization-callback
-                 :client-evaluation-callback     client-evaluation-callback))
+                 :client-evaluation-callback     client-evaluation-callback
+                 :capture-screen-callback        capture-screen-callback))
 
 (-> agent-create
     (&key (:configuration configuration) (:provider (option model-provider))

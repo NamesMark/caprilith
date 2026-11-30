@@ -102,6 +102,24 @@
   (declare (ignore subscription greeting replay-p))
   nil)
 
+(defgeneric channel-subscription-reconnect-policy (subscription)
+  (:documentation "Return how SUBSCRIPTION rejoins after an unexpected closure, or NIL to stay closed."))
+
+(defmethod channel-subscription-reconnect-policy ((subscription channel-subscription))
+  "Ordinary clients close terminally when their channel ends unexpectedly."
+  (declare (ignore subscription))
+  nil)
+
+(defgeneric channel-subscription-reconnect-unexpected (subscription previous sequence)
+  (:documentation "Rejoin SUBSCRIPTION after PREVIOUS closed unexpectedly at SEQUENCE."))
+
+(defmethod channel-subscription-reconnect-unexpected
+    ((subscription channel-subscription) previous sequence)
+  "Close a subscription that opted in without providing a reconnection policy."
+  (declare (ignore previous sequence))
+  (channel-subscription--mark-closed
+   subscription "The channel connection closed unexpectedly."))
+
 (-> channel-subscription-begin-attachment (channel-subscription) integer)
 (defun channel-subscription-begin-attachment (subscription)
   "Buffer callbacks before opening a connection and return the processed cursor."
@@ -252,17 +270,29 @@ and tried once. No channel command has been sent by then."
   nil)
 
 (-> channel-subscription-submit
-    (channel-subscription string &key (:source user-message-submission-source) (:steer-p boolean)
+    (channel-subscription string &key (:image-pathnames list)
+                          (:source user-message-submission-source) (:steer-p boolean)
                           (:submission-id string))
     list)
 (defun channel-subscription-submit
-    (subscription text &key (source ':prompt) steer-p (submission-id (make-identifier)))
-  "Submit TEXT with the client's identity and SOURCE, returning the channel reply."
-  (channel-subscription-call
-   subscription ':submit :text text :steer-p steer-p
-   :submission (list :id     submission-id
-                     :client (channel-subscription-client-identifier subscription)
-                     :source source)))
+    (subscription text &key image-pathnames (source ':prompt) steer-p
+                              (submission-id (make-identifier)))
+  "Submit TEXT with the client's identity and SOURCE, returning the channel reply.
+
+IMAGE-PATHNAMES, when supplied, travels as a detached list in the packet's
+existing :IMAGES field."
+  (apply #'channel-subscription-call
+         subscription
+         (append (list ':submit
+                       :text       text
+                       :steer-p    steer-p
+                       :submission (list
+                                    :id     submission-id
+                                    :client (channel-subscription-client-identifier
+                                             subscription)
+                                    :source source))
+                 (when image-pathnames
+                   (list :images (copy-list image-pathnames))))))
 
 (-> channel-subscription-await-submission
     (channel-subscription string &key (:source user-message-submission-source)) list)
@@ -332,6 +362,7 @@ and tried once. No channel command has been sent by then."
   "Wait through reconnect and attachment delivery before admitting a new request."
   (with-lock-held ((channel-subscription-lock subscription))
     (loop while (and (or (channel-subscription-reconnect-id subscription)
+                         (channel-subscription-reconnect-thread subscription)
                          (channel-subscription-attaching-p subscription))
                      (not (channel-subscription-closed-p subscription))
                      (not (channel-subscription-stopping-p subscription)))
@@ -375,11 +406,35 @@ and tried once. No channel command has been sent by then."
                       (channel-subscription--reconnect subscription connection
                                                        :identifier identifier :sequence sequence))
                     :name "Autolith channel reconnect")))))
+        ((channel-subscription-reconnect-policy subscription)
+         (unless (channel-subscription-reconnect-thread subscription)
+           (let ((connection (channel-subscription-connection subscription))
+                 (sequence   (channel-subscription-event-sequence subscription)))
+             (setf (channel-subscription-reconnect-thread subscription)
+                   (make-thread
+                    (lambda ()
+                      (unwind-protect
+                           (channel-subscription-reconnect-unexpected
+                            subscription connection sequence)
+                        (with-lock-held ((channel-subscription-lock subscription))
+                          (when (eq (current-thread)
+                                    (channel-subscription-reconnect-thread subscription))
+                            (setf (channel-subscription-reconnect-thread subscription) nil))
+                          (sb-thread:condition-broadcast
+                           (channel-subscription-condition-variable subscription)))))
+                    :name "Autolith channel reconnect")))))
         (t
          (setf closed-p t))))
     (when closed-p
       (channel-subscription--mark-closed subscription)))
   nil)
+
+(-> channel-subscription--cursor-expired-p (world-terminal-client-rejected) boolean)
+(defun channel-subscription--cursor-expired-p (condition)
+  "Return true when CONDITION reports a replay cursor the channel no longer retains."
+  (let ((message (autolith-error-message condition)))
+    (and (stringp message)
+         (not (null (search "cursor has expired" message :test #'char-equal))))))
 
 (-> channel-subscription--connect-replacement
     (channel-subscription world-terminal-client-connection &key (:identifier string)
@@ -421,22 +476,45 @@ Explicit rejection, including an expired replay cursor, is terminal."
 (defun channel-subscription--reconnect (subscription previous &key identifier sequence)
   "Resume from the processed cursor, draining replay before admitting channel requests."
   (let ((connection  nil)
-        (installed-p nil))
+        (installed-p nil)
+        (fresh-p     nil))
     (unwind-protect
          (handler-case
              (progn
-               (setf sequence (channel-subscription-begin-attachment subscription)
-                     connection (channel-subscription--connect-replacement
-                                 subscription previous :identifier identifier :sequence sequence))
-               (with-lock-held ((channel-subscription-event-lock subscription))
-                 (with-lock-held ((channel-subscription-lock subscription))
-                   (unless (or (channel-subscription-closed-p subscription)
-                               (channel-subscription-stopping-p subscription))
-                     (setf (channel-subscription-connection subscription) connection
-                           (channel-subscription-reconnect-id subscription) nil
-                           installed-p t)))
-                 (when installed-p
-                   (channel-subscription--drain-events subscription))))
+               (setf sequence (channel-subscription-begin-attachment subscription))
+               (handler-case
+                   (setf connection (channel-subscription--connect-replacement
+                                     subscription previous
+                                     :identifier identifier
+                                     :sequence   sequence))
+                 (world-terminal-client-rejected (condition)
+                   (if (and (eq (channel-subscription-reconnect-policy subscription)
+                                :fresh-snapshot)
+                            (channel-subscription--cursor-expired-p condition))
+                       (setf fresh-p t)
+                       (error condition))))
+               (if fresh-p
+                   (progn
+                     (setf connection (channel-subscription--connect subscription))
+                     (with-lock-held ((channel-subscription-lock subscription))
+                       (unless (or (channel-subscription-closed-p subscription)
+                                   (channel-subscription-stopping-p subscription))
+                         (setf (channel-subscription-connection subscription) connection
+                               (channel-subscription-reconnect-id subscription) nil
+                               installed-p t)))
+                     (when installed-p
+                       (channel-subscription-finish-attachment
+                        subscription
+                        (world-terminal-client-connection-attached connection))))
+                   (with-lock-held ((channel-subscription-event-lock subscription))
+                     (with-lock-held ((channel-subscription-lock subscription))
+                       (unless (or (channel-subscription-closed-p subscription)
+                                   (channel-subscription-stopping-p subscription))
+                         (setf (channel-subscription-connection subscription) connection
+                               (channel-subscription-reconnect-id subscription) nil
+                               installed-p t)))
+                     (when installed-p
+                       (channel-subscription--drain-events subscription)))))
            (error (condition)
              (unless (channel-subscription-closed-p subscription)
                (channel-subscription--mark-closed subscription (princ-to-string condition)))))

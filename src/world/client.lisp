@@ -2,6 +2,10 @@
 
 ;;;; -- World Client --
 
+(define-condition world-client-unavailable (world-terminal-error)
+  ()
+  (:documentation "No running world answered a discovery-only request."))
+
 ;;; A terminal is a client of the world server. It finds the server through
 ;;; the world endpoint record, starts the server when none answers, asks it
 ;;; to open a channel, and attaches to that channel's endpoint like any
@@ -42,35 +46,42 @@ Without ATTACH-EXPECTED-P no terminal is about to attach, as for autolith start.
 
 (-> world-client--entry
     (configuration &key (:permission-mode keyword) (:immutable-p boolean)
-                        (:attach-expected-p boolean))
+                        (:attach-expected-p boolean) (:discovery-only-p boolean))
     cons)
 (defun world-client--entry
-    (configuration &key (permission-mode ':ask) immutable-p (attach-expected-p t))
+    (configuration &key (permission-mode ':ask) immutable-p (attach-expected-p t)
+                        discovery-only-p)
   "Return the world server's endpoint entry: the one answering, or a new server's.
 
 A server that holds the world without answering, as during a checkpoint, is
 waited for rather than doubled. Cancellation is checked between attempts.
 If two clients start a server each, the launch that loses the world's lease
-fails, and its client then waits for the winner like any other."
-  (loop
-    (let ((entry (world-client-entry configuration)))
-      (world-terminal-client-check-cancellation)
-      (cond
-        (entry
-         (return entry))
-        ((not (world-server-running-p configuration))
-         (channel-loading-report 1 "Starting world server and checking saved conversations")
-         (handler-case
-             (return (world-client-start-server configuration
-                                                :permission-mode   permission-mode
-                                                :immutable-p       immutable-p
-                                                :attach-expected-p attach-expected-p))
-           (world-terminal-error (condition)
-             ;; Another client's server took the lease meanwhile: join it.
-             (unless (world-server-running-p configuration)
-               (error condition)))))
-        (t
-         (sleep 0.25))))))
+fails, and its client then waits for the winner like any other. With
+DISCOVERY-ONLY-P, signal WORLD-CLIENT-UNAVAILABLE instead of starting a server."
+  (if discovery-only-p
+      (or (world-client-entry configuration)
+          (error 'world-client-unavailable
+                 :message   "No Autolith world is running. Start Autolith first."
+                 :operation ':discover))
+      (loop
+        (let ((entry (world-client-entry configuration)))
+          (world-terminal-client-check-cancellation)
+          (cond
+            (entry
+             (return entry))
+            ((not (world-server-running-p configuration))
+             (channel-loading-report 1 "Starting world server and checking saved conversations")
+             (handler-case
+                 (return (world-client-start-server configuration
+                                                    :permission-mode   permission-mode
+                                                    :immutable-p       immutable-p
+                                                    :attach-expected-p attach-expected-p))
+               (world-terminal-error (condition)
+                 ;; Another client's server took the lease meanwhile: join it.
+                 (unless (world-server-running-p configuration)
+                   (error condition)))))
+            (t
+             (sleep 0.25)))))))
 
 (-> world-client-open
     (configuration &key (:directory (or null string pathname)) (:channel (option string))
@@ -79,13 +90,14 @@ fails, and its client then waits for the winner like any other."
                         (:launch list) (:new-p boolean)
                         (:mcp-servers list) (:switch-p boolean)
                          (:inbox-p boolean) (:latest-p boolean)
-                         (:attach-expected-p boolean))
+                         (:attach-expected-p boolean)
+                         (:discovery-only-p boolean))
     (values string boolean))
 (defun world-client-open
     (configuration &key directory channel (permission-mode ':ask) immutable-p
                         pick-channel-p launch new-p mcp-servers
                         inbox-p latest-p
-                        switch-p (attach-expected-p t))
+                        switch-p (attach-expected-p t) discovery-only-p)
   "Open CHANNEL, or a channel for DIRECTORY, in CONFIGURATION's world server.
 
 INBOX-P opens the person's inbox. LATEST-P selects the latest durable
@@ -95,8 +107,9 @@ MCP-SERVERS, an editor's server declarations in portable form, join
 the tools of a channel that starts for this open. SWITCH-P says a terminal
 moves here from another channel, so a channel that starts for it skips its
 startup presentation.
-The first client starts the server; later ones find it running. Without
-ATTACH-EXPECTED-P, the client does not open a terminal afterward. LAUNCH is
+The first client starts the server; later ones find it running. With
+DISCOVERY-ONLY-P, open only in a world that is already running and never start
+one. Without ATTACH-EXPECTED-P, the client does not open a terminal afterward. LAUNCH is
 the plist of launch options this start stated explicitly; a new channel
 takes them, and a channel already served refuses the ones it cannot change.
 Return the opened channel's session identifier, whose endpoint answers by
@@ -111,7 +124,8 @@ sharing one it already served."
         (let* ((entry    (world-client--entry configuration
                                               :permission-mode   permission-mode
                                               :immutable-p       immutable-p
-                                              :attach-expected-p attach-expected-p))
+                                              :attach-expected-p attach-expected-p
+                                              :discovery-only-p  discovery-only-p))
                (response
                  (handler-case
                      ;; Wait for the answer instead of sending the open again.

@@ -300,6 +300,90 @@
       (platform-delete-directory-tree *platform* root :validate t :if-does-not-exist ':ignore)))
   nil)
 
+(-> test-screen-capture-conversation-reload () null)
+(defun test-screen-capture-conversation-reload ()
+  "Test that a captured image persists as a descriptor and reloads as provider image content."
+  (let* ((configuration (test-configuration))
+         (root          (test-configuration-root configuration)))
+    (unwind-protect
+         (let* ((conversation  (conversation-create configuration
+                                                    :identifier "screen-capture-reload"))
+                (source        (test-conversation--write-tiny-png
+                                (merge-pathnames "captured-screen.png" root)))
+                (artifact-root (conversation-image-artifact-root conversation))
+                (attachment    (image-input-prepare source artifact-root))
+                (observer
+                  (callback-agent-observer-create
+                   :capture-screen-callback
+                   (lambda (root &key cancelled-p)
+                     (declare (ignore root cancelled-p))
+                     attachment)))
+                (registry      (make-default-tool-registry
+                                :configuration configuration))
+                (context       (make-instance 'tool-context
+                                              :configuration configuration
+                                              :worker        nil
+                                              :conversation  conversation
+                                              :observer      observer))
+                (call          (json-object "type" "function_call"
+                                            "call_id" "capture-1"
+                                            "namespace" "screen"
+                                            "name" "capture"
+                                            "arguments" "{}"))
+                (result        (tool-registry-execute-call registry call context)))
+           (conversation-append-provider-item conversation call)
+           (let* ((tool-item   (conversation-append-tool-result
+                                conversation
+                                "capture-1"
+                                :tool-name "screen.capture"
+                                :output    (tool-result-content result)
+                                :content-blocks
+                                (tool-result-content-blocks result)
+                                :success-p (tool-result-success-p result)))
+                  (records     (conversation--read-records
+                                (conversation-pathname conversation)))
+                  (tool-record (find :tool-result records :key #'first))
+                  (durable     (rest tool-record))
+                  (output      (json-get tool-item "output")))
+             (test-assert (and (tool-result-success-p result)
+                               (string= (tool-result-content result)
+                                        "Captured one screen image."))
+                          "screen.capture produces its ordinary result before persistence")
+             (test-assert (and (getf durable :content-blocks)
+                               (null (getf durable :wire-json))
+                               (not (search
+                                     "data:image"
+                                     (with-output-to-string (stream)
+                                       (prin1 tool-record stream)))))
+                          "the durable tool record stores an image descriptor, not base64")
+             (test-assert (and (vectorp output)
+                               (= (length output) 2)
+                               (string= (json-get (aref output 0) "text")
+                                        "Captured one screen image.")
+                               (uiop:string-prefix-p
+                                "data:image/png;base64,"
+                                (json-get (aref output 1) "image_url")))
+                          "the captured image reaches the provider as ordered image content")
+             (let* ((loaded        (conversation-load-by-id
+                                    configuration "screen-capture-reload"))
+                    (output-item   (find-if
+                                    (lambda (item)
+                                      (string= (or (json-get item "type") "")
+                                               "function_call_output"))
+                                    (conversation-input-items loaded)))
+                    (loaded-output (json-get output-item "output")))
+               (test-assert (and (vectorp loaded-output)
+                                 (= (length loaded-output) 2)
+                                 (string= (json-get (aref loaded-output 0) "text")
+                                          "Captured one screen image.")
+                                 (string= (json-get (aref loaded-output 1)
+                                                    "image_url")
+                                          (json-get (aref output 1)
+                                                    "image_url")))
+                            "reload reconstructs the equivalent provider function_call_output image content"))))
+      (platform-delete-directory-tree *platform* root :validate t :if-does-not-exist ':ignore)))
+  nil)
+
 (-> test-conversation-compaction () null)
 (defun test-conversation-compaction ()
   "Test summary records, projection replacement, and usage tracking."

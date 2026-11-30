@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+resolve_path()
+{
+  local path=$1
+  local directory
+  local target
+
+  case "$path" in
+    /*) ;;
+    *) path=$PWD/$path ;;
+  esac
+  while [[ -L "$path" ]]; do
+    directory=$(CDPATH= cd -P "$(dirname "$path")" && pwd) || return 1
+    target=$(readlink "$path") || return 1
+    case "$target" in
+      /*) path=$target ;;
+      *) path=$directory/$target ;;
+    esac
+  done
+  directory=$(CDPATH= cd -P "$(dirname "$path")" && pwd) || return 1
+  printf '%s/%s\n' "$directory" "$(basename "$path")"
+}
+
+fail()
+{
+  printf 'Caprilith failed: %s\n' "$1" >&2
+  exit 1
+}
+
+profile=default
+while (($#)); do
+  case "$1" in
+    --profile)
+      (($# >= 2)) || fail "--profile needs a name."
+      profile=$2
+      shift 2
+      ;;
+    *)
+      fail "unknown argument $1."
+      ;;
+  esac
+done
+
+[[ "$profile" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
+  fail "profile name $profile is not a portable directory name."
+[[ -n ${XDG_RUNTIME_DIR:-} ]] ||
+  fail "XDG_RUNTIME_DIR is unset; the desktop needs a session runtime directory."
+command -v -- flock >/dev/null 2>&1 ||
+  fail "flock is required to enforce one desktop per profile."
+
+launcher_path=$(resolve_path "${BASH_SOURCE[0]}")
+source_root=$(CDPATH= cd -P "$(dirname "$launcher_path")/.." && pwd)
+lock_directory=$XDG_RUNTIME_DIR/caprilith
+mkdir -p -- "$lock_directory" || fail "cannot create $lock_directory."
+chmod 700 "$lock_directory" || fail "cannot secure $lock_directory."
+
+# The lock descriptor survives exec, so the lock is released exactly when the
+# desktop child exits and never by a launcher restart.
+exec 9>"$lock_directory/$profile.lock"
+flock -n 9 || {
+  printf "Caprilith is already running for profile '%s'.\n" "$profile" >&2
+  exit 1
+}
+
+exec "$source_root/bin/autolith-runtime" \
+  --script "$source_root/script/caprilith-supervisor.lisp" \
+  --profile "$profile"

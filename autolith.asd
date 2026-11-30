@@ -263,6 +263,7 @@
                                           (:file "tools/defaults")
                                           (:file "agent/compaction-reports")
                                           (:file "agent/runtime")
+                                          (:file "tools/screen-capture")
                                           (:file "task/contracts")
                                           (:file "inference/tools")
                                           (:file "inference/frame")
@@ -377,6 +378,7 @@
                                           (:file "application/client-resources")
                                           (:file "application/approvals")
                                           (:file "application/client-evaluation")
+                                          (:file "application/client-capture")
                                           (:file "application/idle-compaction")
                                           (:file "application/job-completions")
                                           (:file "task/job-boundary")
@@ -668,12 +670,47 @@
                              (declare (ignore operation component))
                              (uiop:symbol-call '#:autolith '#:run-tests)))
 
-(asdf:defsystem #:autolith/desktop
-  :description             "Optional GTK4 desktop for Caprilith."
-  :depends-on              (#:autolith #:cl-gtk4)
+(asdf:defsystem #:autolith/desktop-core
+  :description             "GTK-free Caprilith desktop state and supervision."
+  :depends-on              (#:autolith)
   :default-component-class autolith-source-file
   :serial                  t
-  :components              ((:file "src/desktop/application")))
+  :components              ((:file "src/desktop/profile")
+                            (:file "src/desktop/mutation")
+                            (:file "src/desktop/commit")
+                            (:file "src/desktop/generations")
+                            (:file "src/desktop/supervisor")))
+
+(asdf:defsystem #:autolith/desktop
+  :description             "Optional GTK4 desktop for Caprilith."
+  :depends-on              (#:autolith/desktop-core #:cffi #:cl-gio #:cl-glib #:cl-gtk4 #:cl-gdk4)
+  :default-component-class autolith-source-file
+  :serial                  t
+  :components              ((:file "src/desktop/projection")
+                            (:file "src/desktop/capri-sprites")
+                            (:file "src/desktop/avatar")
+                            (:file "src/desktop/theme")
+                            (:file "src/desktop/portal")
+                            (:file "src/desktop/capture")
+                            (:file "src/desktop/connection")
+                            (:file "src/desktop/conversation-view")
+                            (:file "src/desktop/mutation-view")
+                            (:file "src/desktop/operations-view")
+                            (:file "src/desktop/shell")
+                            (:file "src/desktop/application")
+                            (:file "src/desktop/probe")
+                            (:module     "assets"
+                             :components ((:module "capri"
+                                           :components
+                                           ((:module "sprites"
+                                             :components
+                                             ((:static-file "idle.png")
+                                              (:static-file "idle_blink.png")
+                                              (:static-file "idle_mouth.png")
+                                              (:static-file "sleep.png")
+                                              (:static-file "glitch.png")))
+                                            (:static-file "LICENSE.md")
+                                            (:static-file "THIRD-PARTY-NOTICES.md")))))))
 
 (asdf:defsystem #:autolith/desktop/tests
   :description             "Autolith desktop application boundary checks."
@@ -681,6 +718,25 @@
   :default-component-class autolith-source-file
   :serial                  t
   :components              ((:file "tests/desktop/application-tests")
+                            (:file "tests/desktop/projection-tests")
+                            (:file "tests/desktop/portal-tests")
+                            (:file "tests/desktop/capture-tests")
+                            (:file "tests/desktop/connection-tests")
+                            (:file "tests/desktop/conversation-view-tests")
+                            (:file "tests/desktop/composer-capture-tests")
+                            (:file "tests/desktop/capture-integration-tests")
+                            (:file "tests/desktop/avatar-tests")
+                            (:file "tests/desktop/operations-view-tests")
+                            (:file "tests/desktop/shell-tests")
+                            (:file "tests/desktop/launcher-tests")
+                            (:file "tests/desktop/profile-tests")
+                            (:file "tests/desktop/mutation-tests")
+                            (:file "tests/desktop/commit-tests")
+                            (:file "tests/desktop/generations-tests")
+                            (:file "tests/desktop/mutation-view-tests")
+                            (:file "tests/desktop/probe-tests")
+                            (:file "tests/desktop/supervisor-tests")
+                            (:file "tests/desktop/integration-tests")
                             (:file "tests/desktop/tests"))
   :perform                 (asdf:test-op (operation component)
                              (declare (ignore operation component))

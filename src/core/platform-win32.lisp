@@ -255,8 +255,10 @@ open through JOIN and retain SBCL's timer-thread binding and error semantics."
      (when (zerop (win32--create-directory (win32--namestring directory) nil))
        (win32--fail ':create directory)))))
 
-(defmethod platform-open-new-file ((platform win32-platform) pathname)
+(defmethod platform-open-new-file ((platform win32-platform) pathname
+                                   &key mode)
   "Create a staging file through Win32 so creation errors retain their native code."
+  (declare (ignore mode))
   (let ((handle (win32--create-file (win32--namestring pathname)
                                    *win32-generic-write* *win32-share-all* nil
                                    *win32-create-new* *win32-file-attribute-normal* 0)))

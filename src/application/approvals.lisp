@@ -56,8 +56,11 @@
   (and choice (string-downcase choice)))
 
 (-> application--approval-presentation
-    (channel-approval keyword string string list list) list)
-(defun application--approval-presentation (approval kind title entry items choices)
+    (channel-approval &key (:kind keyword) (:title string) (:entry string)
+                      (:items list) (:choices list))
+    list)
+(defun application--approval-presentation
+    (approval &key kind title entry items choices)
   "Return the fields describing APPROVAL to clients."
   (list :id      (channel-approval-identifier approval)
         :kind    kind
@@ -93,7 +96,9 @@ turn is cancelled, or nobody is left to answer."
          (choices  (mapcar (lambda (item) (or (getf item :value) (getf item :name))) items))
          (approval (make-instance 'channel-approval :choices choices))
          (choice   nil))
-    (let ((fields (application--approval-presentation approval kind title entry items choices)))
+    (let ((fields (application--approval-presentation
+                   approval :kind kind :title title :entry entry
+                            :items items :choices choices)))
       (setf (channel-approval-presentation approval) (copy-tree fields))
       (with-lock-held ((client-hub-lock hub))
         (setf (client-hub-approval hub) approval))

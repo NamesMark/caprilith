@@ -1029,9 +1029,9 @@
      (let* ((conversation (application-conversation application))
             (agent (application-agent application)) (failure nil)
             (observer     (make-instance 'compaction-owner-output-observer)))
-       (conversation-append-provider-item conversation (agent-test-message (make-string 400000 :initial-element #\h)))
+       (conversation-append-provider-item conversation (agent-test-message (make-string 399000 :initial-element #\h)))
        (conversation-append-user-message conversation "Continue the real text work.")
-       (test-assert (not (agent-should-compact-p agent)) "The text conversation is below the real soft threshold.")
+       (test-assert (not (agent-should-compact-p agent :tools-p nil)) "The text conversation is below the real soft threshold.")
        (compaction-owner-test--call-with-credentials
         application
         (lambda ()

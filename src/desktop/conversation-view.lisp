@@ -1,0 +1,1067 @@
+(in-package #:autolith)
+
+;;;; -- Desktop Conversation View --
+
+(defparameter +desktop-key-return+ #xFF0D
+  "The GTK key value of the main Return key.")
+
+(defparameter +desktop-key-keypad-enter+ #xFF8D
+  "The GTK key value of the keypad Enter key.")
+
+(defparameter +desktop-shift-mask+ #x01
+  "The GTK modifier mask for Shift.")
+
+(define-condition desktop-new-channel-error (error)
+  ((message
+    :initarg       :message
+    :reader        desktop-new-channel-error-message
+    :documentation "A safe description of the refused new chat channel."))
+  (:report (lambda (condition stream)
+             (write-string (desktop-new-channel-error-message condition) stream)))
+  (:documentation "A desktop new chat request the world server refused."))
+
+;;; The view takes ownership of the subscription's frontend dispatch so a
+;;; projection reset and the buffered events that follow it reach the widgets
+;;; through the same FIFO queue as the widget refresh that observes them.
+
+(defstruct (desktop-main-loop-dispatcher
+            (:constructor %make-desktop-main-loop-dispatcher (&key schedule-function)))
+  "A FIFO queue of frontend callbacks drained once per GTK idle turn."
+  (lock
+   (make-lock "Autolith desktop main loop dispatcher")
+   :read-only t)
+  (queue
+   nil
+   :type list)
+  (scheduled-p
+   nil)
+  (closed-p
+   nil
+   :type boolean)
+  (schedule-function
+   #'desktop-main-loop-dispatcher--schedule
+   :read-only t))
+
+(-> desktop-main-loop-dispatcher--schedule (desktop-main-loop-dispatcher) t)
+(defun desktop-main-loop-dispatcher--schedule (dispatcher)
+  "Ask the GTK main loop to drain DISPATCHER once."
+  (gtk:idle-add
+   (lambda ()
+     (desktop-main-loop-dispatcher-drain dispatcher)
+     nil)))
+
+(-> desktop-main-loop-dispatcher-create (&key (:schedule-function function))
+    desktop-main-loop-dispatcher)
+(defun desktop-main-loop-dispatcher-create (&key schedule-function)
+  "Create a FIFO dispatcher that schedules drains through SCHEDULE-FUNCTION."
+  (%make-desktop-main-loop-dispatcher
+   :schedule-function (or schedule-function #'desktop-main-loop-dispatcher--schedule)))
+
+(-> desktop-main-loop-dispatcher-post (desktop-main-loop-dispatcher function) null)
+(defun desktop-main-loop-dispatcher-post (dispatcher function)
+  "Queue FUNCTION after everything already posted and schedule one drain."
+  (let ((schedule-p nil))
+    (with-lock-held ((desktop-main-loop-dispatcher-lock dispatcher))
+      (unless (desktop-main-loop-dispatcher-closed-p dispatcher)
+        (setf (desktop-main-loop-dispatcher-queue dispatcher)
+              (nconc (desktop-main-loop-dispatcher-queue dispatcher)
+                     (list function)))
+        (unless (desktop-main-loop-dispatcher-scheduled-p dispatcher)
+          (setf (desktop-main-loop-dispatcher-scheduled-p dispatcher) t
+                schedule-p t))))
+    (when schedule-p
+      (funcall (desktop-main-loop-dispatcher-schedule-function dispatcher)
+               dispatcher)))
+  nil)
+
+(-> desktop-main-loop-dispatcher-close (desktop-main-loop-dispatcher) null)
+(defun desktop-main-loop-dispatcher-close (dispatcher)
+  "Discard queued callbacks and refuse later ones."
+  (with-lock-held ((desktop-main-loop-dispatcher-lock dispatcher))
+    (setf (desktop-main-loop-dispatcher-closed-p dispatcher) t
+          (desktop-main-loop-dispatcher-queue dispatcher) nil
+          (desktop-main-loop-dispatcher-scheduled-p dispatcher) nil))
+  nil)
+
+(-> desktop-main-loop-dispatcher-drain (desktop-main-loop-dispatcher) null)
+(defun desktop-main-loop-dispatcher-drain (dispatcher)
+  "Run queued callbacks in post order and unschedule DISPATCHER when empty."
+  (loop
+    (let ((function   nil)
+          (finished-p nil))
+      (with-lock-held ((desktop-main-loop-dispatcher-lock dispatcher))
+        (let ((queue (desktop-main-loop-dispatcher-queue dispatcher)))
+          (if queue
+              (setf function (first queue)
+                    (desktop-main-loop-dispatcher-queue dispatcher)
+                    (rest queue))
+              (setf (desktop-main-loop-dispatcher-scheduled-p dispatcher) nil
+                    finished-p t))))
+      (if finished-p
+          (return nil)
+          (handler-case
+              (funcall function)
+            (error (condition)
+              (warn "Autolith desktop dispatch failed: ~A" condition))))))
+  nil)
+
+(-> desktop-worker--run (function) t)
+(defun desktop-worker--run (function)
+  "Run FUNCTION on one desktop worker thread."
+  (sb-thread:make-thread
+   (lambda ()
+     (handler-case
+         (funcall function)
+       (error (condition)
+         (warn "Autolith desktop worker failed: ~A" condition))))
+   :name "Autolith desktop worker"))
+
+(defstruct (desktop-composer-state
+            (:constructor %make-desktop-composer-state))
+  "GTK-thread-owned composer submission and attachment lifecycle."
+  (attachment
+   nil
+   :type (option list))
+  (capture-pending-p
+   nil
+   :type boolean)
+  (submission
+   nil
+   :type (option list)))
+
+(defstruct (desktop-conversation-view
+            (:constructor %make-desktop-conversation-view))
+  "The GTK conversation surface built over one desktop subscription."
+  subscription
+  projection
+  dispatcher
+  (worker-function #'desktop-worker--run)
+  widget
+  navigation
+  channels-toggle
+  channel-panel
+  channel-list
+  history-list
+  history-scroll
+  streaming-label
+  approval-slot
+  composer
+  composer-buffer
+  composer-scroll
+  send-button
+  key-controller
+  new-chat-button
+  status-label
+  avatar
+  operations-view
+  steer-toggle
+  capture-button
+  attachment-box
+  attachment-preview
+  attachment-label
+  remove-attachment-button
+  (composer-state (%make-desktop-composer-state) :read-only t)
+  (steer-p nil)
+  (channel-ids nil)
+  (last-conversations :unset)
+  (scroll-handler nil)
+  (last-approval-id :unset)
+  (last-history :unset)
+  (last-streaming-text :unset))
+
+(-> desktop-conversation-view-attachment (desktop-conversation-view) (option list))
+(defun desktop-conversation-view-attachment (view)
+  "Return VIEW's unsubmitted local attachment, or NIL."
+  (desktop-composer-state-attachment
+   (desktop-conversation-view-composer-state view)))
+
+(-> desktop-conversation-view--set-attachment-state
+    (desktop-conversation-view (option list))
+    null)
+(defun desktop-conversation-view--set-attachment-state (view attachment)
+  "Store ATTACHMENT in VIEW's composer state."
+  (setf (desktop-composer-state-attachment
+         (desktop-conversation-view-composer-state view))
+        attachment)
+  nil)
+
+(-> desktop-conversation-view--submission-pending-p (desktop-conversation-view) boolean)
+(defun desktop-conversation-view--submission-pending-p (view)
+  "Return whether VIEW's composer has a submission awaiting its outcome."
+  (not (null (desktop-composer-state-submission
+              (desktop-conversation-view-composer-state view)))))
+
+(-> desktop-conversation-view--capture-pending-p (desktop-conversation-view) boolean)
+(defun desktop-conversation-view--capture-pending-p (view)
+  "Return whether VIEW's composer has a capture awaiting its worker."
+  (desktop-composer-state-capture-pending-p
+   (desktop-conversation-view-composer-state view)))
+
+(-> desktop-conversation-view--post-main (desktop-conversation-view function) null)
+(defun desktop-conversation-view--post-main (view function)
+  "Run FUNCTION on the GTK main loop in FIFO order."
+  (desktop-main-loop-dispatcher-post
+   (desktop-conversation-view-dispatcher view) function))
+
+(-> desktop-conversation-view--post-worker (desktop-conversation-view function) null)
+(defun desktop-conversation-view--post-worker (view function)
+  "Run FUNCTION on a worker so no network call touches the GTK callback."
+  (funcall (desktop-conversation-view-worker-function view) function)
+  nil)
+
+(-> desktop-conversation-view--install-dispatch (desktop-conversation-view t) null)
+(defun desktop-conversation-view--install-dispatch (view subscription)
+  "Route SUBSCRIPTION's frontend callbacks through VIEW's FIFO dispatcher."
+  (let ((dispatcher (desktop-conversation-view-dispatcher view)))
+    (setf (slot-value subscription 'dispatch-event)
+          (lambda (function)
+            (desktop-main-loop-dispatcher-post
+             dispatcher
+             (lambda ()
+               (funcall function)
+               (desktop-conversation-view--render view))))))
+  nil)
+
+(-> desktop-conversation-view--set-status (desktop-conversation-view string) null)
+(defun desktop-conversation-view--set-status (view text)
+  "Show TEXT on VIEW's status line and keep the full text in its tooltip."
+  (setf (gtk:label-text (desktop-conversation-view-status-label view)) text
+        (gtk:widget-tooltip-text
+         (desktop-conversation-view-status-label view))
+        text)
+  nil)
+
+(-> desktop-conversation-view--conversations (list) list)
+(defun desktop-conversation-view--conversations (state)
+  "Return the conversation catalogue STATE carries, or an empty list."
+  (let ((value (getf state :conversations)))
+    (cond
+      ((and (listp value) (member :conversations value))
+       (getf value :conversations))
+      ((and (listp value) (eq (first value) :items))
+       (getf value :items))
+      ((listp value)
+       value)
+      (t
+       nil))))
+
+(-> desktop-conversation-view--channel-records (list) list)
+(defun desktop-conversation-view--channel-records (state)
+  "Return the channel rows STATE describes."
+  (or (desktop-conversation-view--conversations state)
+      (let ((identifier (getf state :conversation-id)))
+        (when (non-empty-string-p identifier)
+          (list (list :id    identifier
+                      :title (getf state :conversation-title)))))))
+
+(-> desktop-conversation-view--channel-label (list) string)
+(defun desktop-conversation-view--channel-label (conversation)
+  "Return the sidebar label for CONVERSATION."
+  (let ((title (getf conversation :title)))
+    (cond
+      ((and (stringp title) (plusp (length title)))
+       title)
+      ((non-empty-string-p (getf conversation :id))
+       (getf conversation :id))
+      (t
+       ""))))
+
+(-> desktop-conversation-view--render-channels (desktop-conversation-view list) null)
+(defun desktop-conversation-view--render-channels (view state)
+  "Rebuild the channel sidebar when STATE's catalogue changed."
+  (let ((records (desktop-conversation-view--channel-records state)))
+    (unless (equal records (desktop-conversation-view-last-conversations view))
+      (setf (desktop-conversation-view-last-conversations view) records)
+      (let ((identifiers  nil)
+            (channel-list (desktop-conversation-view-channel-list view)))
+        (gtk:list-box-remove-all channel-list)
+        (dolist (conversation records)
+          (let ((identifier (getf conversation :id)))
+            (when (non-empty-string-p identifier)
+              (push identifier identifiers)
+              (gtk:list-box-append
+               channel-list
+               (gtk:make-label :str
+                               (desktop-conversation-view--channel-label
+                                conversation))))))
+        (setf (desktop-conversation-view-channel-ids view)
+              (nreverse identifiers)))))
+  nil)
+
+(-> desktop-conversation-view--message-label (t) string)
+(defun desktop-conversation-view--message-label (message)
+  "Return the display-safe history row text for MESSAGE."
+  (if (listp message)
+      (let* ((properties (if (evenp (length message)) message (rest message)))
+             (role       (getf properties :role))
+             (text       (or (getf properties :text)
+                             (getf properties :content)))
+             (images     (getf properties :images)))
+        (cond
+          ((and (stringp text) (plusp (length text)))
+           (let ((label (if role
+                            (format nil "~A: ~A" role text)
+                            text)))
+             (if images
+                 (format nil "~A [~D image~:P attached]" label (length images))
+                 label)))
+          (images
+           "Image attachment")
+          (t
+           "")))
+      (if (stringp message) message "")))
+
+(-> desktop-conversation-view--history-at-end-p (desktop-conversation-view) boolean)
+(defun desktop-conversation-view--history-at-end-p (view)
+  "Return whether VIEW's history has no unread content below the viewport."
+  (let* ((scroll     (desktop-conversation-view-history-scroll view))
+         (adjustment (gtk:scrolled-window-vadjustment scroll)))
+    (if (null adjustment)
+        t
+        (let ((value (gtk:adjustment-value adjustment))
+              (end   (max 0 (- (gtk:adjustment-upper adjustment)
+                               (gtk:adjustment-page-size adjustment)))))
+          (>= value (- end 1.0d0))))))
+
+(-> desktop-conversation-view--disconnect-scroll-handler (desktop-conversation-view) null)
+(defun desktop-conversation-view--disconnect-scroll-handler (view)
+  "Drop VIEW's pending post-layout scroll listener."
+  (let* ((scroll     (desktop-conversation-view-history-scroll view))
+         (adjustment (gtk:scrolled-window-vadjustment scroll))
+         (handler    (desktop-conversation-view-scroll-handler view)))
+    (when (and adjustment handler
+               (gobject:signal-handler-is-connected adjustment handler))
+      (gobject:signal-handler-disconnect adjustment handler))
+    (setf (desktop-conversation-view-scroll-handler view) nil))
+  nil)
+
+(-> desktop-conversation-view--scroll-history-to-end
+    (desktop-conversation-view &key (:force boolean)) null)
+(defun desktop-conversation-view--scroll-history-to-end (view &key force)
+  "Scroll history to its end when FORCE or the view was already at its end.
+
+A layout change after the request keeps the newest content in view. The
+listener is one shot so later streaming never overrides a reader who moved up."
+  (when (or force (desktop-conversation-view--history-at-end-p view))
+    (let* ((scroll     (desktop-conversation-view-history-scroll view))
+           (adjustment (gtk:scrolled-window-vadjustment scroll)))
+      (when adjustment
+        (flet ((scroll-to-end ()
+                 (setf (gtk:adjustment-value adjustment)
+                       (coerce (max 0 (- (gtk:adjustment-upper adjustment)
+                                         (gtk:adjustment-page-size adjustment)))
+                               'double-float))
+                 nil))
+          (let ((requested nil))
+            (scroll-to-end)
+            (setf requested (gtk:adjustment-value adjustment))
+            (unless (desktop-conversation-view-scroll-handler view)
+              (let ((handler nil))
+                (setf handler
+                      (gtk:connect
+                       adjustment "changed"
+                       (lambda (changed-adjustment)
+                         (declare (ignore changed-adjustment))
+                         (when (= requested (gtk:adjustment-value adjustment))
+                           (scroll-to-end))
+                         (gobject:signal-handler-disconnect adjustment handler)
+                         (setf (desktop-conversation-view-scroll-handler view) nil)
+                         nil)))
+                (setf (desktop-conversation-view-scroll-handler view) handler)
+                (gtk:timeout-add
+                 500
+                 (lambda ()
+                   (when (eq handler
+                             (desktop-conversation-view-scroll-handler view))
+                     (desktop-conversation-view--disconnect-scroll-handler view))
+                   nil)))))))))
+  nil)
+
+(-> desktop-conversation-view--render-messages
+    (desktop-conversation-view list &key (:scroll-p boolean)) null)
+(defun desktop-conversation-view--render-messages (view state &key (scroll-p t))
+  "Rebuild the history rows when STATE's messages changed."
+  (let ((signature (getf state :messages)))
+    (unless (equal signature (desktop-conversation-view-last-history view))
+      (setf (desktop-conversation-view-last-history view) signature)
+      (let ((history-list (desktop-conversation-view-history-list view)))
+        (gtk:list-box-remove-all history-list)
+        (dolist (message (getf state :messages))
+          (gtk:list-box-append
+           history-list
+           (gtk:make-label
+            :str (desktop-conversation-view--message-label message))))
+        (desktop-conversation-view--scroll-history-to-end view :force scroll-p))))
+  nil)
+
+(-> desktop-conversation-view--render-status (desktop-conversation-view list) null)
+(defun desktop-conversation-view--render-status (view state)
+  "Update the status line from STATE's connection and status."
+  (let ((connection (getf state :connection-state))
+        (status     (getf state :status)))
+    (desktop-conversation-view--set-status
+     view
+     (cond
+       ((eq connection :disconnected)
+        "The world is unavailable. Your draft is kept locally.")
+       ((keywordp status)
+        (string-capitalize (symbol-name status)))
+       (t
+        "Ready"))))
+  nil)
+
+(-> desktop-conversation-view-set-avatar (desktop-conversation-view t) null)
+(defun desktop-conversation-view-set-avatar (view avatar)
+  "Attach AVATAR to VIEW and render its current projection state.
+
+Every later render, including one after channel adoption, keeps the avatar in
+step with the projection through the view's existing FIFO path."
+  (setf (desktop-conversation-view-avatar view) avatar)
+  (desktop-conversation-view--render view)
+  nil)
+
+(-> desktop-conversation-view-set-operations-view
+    (desktop-conversation-view desktop-operations-view) null)
+(defun desktop-conversation-view-set-operations-view (view operations-view)
+  "Make OPERATIONS-VIEW render with VIEW's projection on the frontend thread.
+
+Its approval container joins the chat flow so a pending decision stays
+reachable while jobs and settings remain on the activity page."
+  (declare (notinline desktop-operations-view-approval-widget))
+  (setf (desktop-conversation-view-operations-view view) operations-view)
+  (when operations-view
+    (let ((approval (desktop-operations-view-approval-widget operations-view)))
+      (unless (gtk:widget-parent approval)
+        (gtk:box-append (desktop-conversation-view-approval-slot view)
+                        approval))))
+  (desktop-conversation-view--render view)
+  nil)
+
+(-> desktop-conversation-view--render (desktop-conversation-view) null)
+(defun desktop-conversation-view--render (view)
+  "Refresh every widget from the view's current projection."
+  (when (desktop-conversation-view-widget view)
+    (let ((state (desktop-projection-state
+                  (desktop-conversation-view-projection view))))
+      (let* ((at-end-p    (desktop-conversation-view--history-at-end-p view))
+             (approval    (getf state :pending-approval))
+             (approval-id (getf approval :id))
+             (new-approval-p
+               (and approval-id
+                    (not (equal approval-id
+                                (desktop-conversation-view-last-approval-id
+                                 view))))))
+        (setf (desktop-conversation-view-last-approval-id view) approval-id)
+        (desktop-conversation-view--render-channels view state)
+        (desktop-conversation-view--render-messages
+         view state :scroll-p at-end-p)
+        (let ((text (or (getf state :streaming-text) "")))
+          (unless (equal text (desktop-conversation-view-last-streaming-text view))
+            (setf (desktop-conversation-view-last-streaming-text view) text)
+            (setf (gtk:label-text
+                   (desktop-conversation-view-streaming-label view))
+                  text
+                  (gtk:widget-visible-p
+                   (desktop-conversation-view-streaming-label view))
+                  (plusp (length text)))
+            (desktop-conversation-view--scroll-history-to-end
+             view :force at-end-p)))
+        (let ((avatar (desktop-conversation-view-avatar view)))
+          (when avatar
+            (desktop-avatar-set-state avatar (getf state :avatar))))
+        (let ((operations (desktop-conversation-view-operations-view view)))
+          (when operations
+            (desktop-operations-view--render operations)))
+        (when new-approval-p
+          (desktop-conversation-view--scroll-history-to-end view :force t)))
+      (desktop-conversation-view--render-status view state)))
+  nil)
+
+(-> desktop-conversation-view--busy-p (list) boolean)
+(defun desktop-conversation-view--busy-p (state)
+  "Return whether STATE's agent is working on a turn."
+  (not (null (or (getf state :turn-active-p)
+                 (member (getf state :status)
+                         '(:working :thinking :running :active :starting :stopping
+                           :cancelling :tool :acting :provider-request-started
+                           :turn-started :tool-call-started :tool-execution-started))
+                 (member (getf state :avatar) '(:thinking :acting :waiting))))))
+
+
+;;;; -- Composer Capture --
+
+(-> desktop-conversation-view--capture-service
+    (desktop-conversation-view)
+    (option desktop-capture-service))
+(defun desktop-conversation-view--capture-service (view)
+  "Return VIEW's attachment-owned capture service, or NIL."
+  (desktop-subscription-capture-service
+   (desktop-conversation-view-subscription view)))
+
+(-> desktop-conversation-view--set-attachment
+    (desktop-conversation-view list t)
+    null)
+(defun desktop-conversation-view--set-attachment (view capture texture)
+  "Install CAPTURE's decoded TEXTURE and exact local pathname as VIEW's preview."
+  (let ((image (getf capture :pathname)))
+    (desktop-conversation-view--set-attachment-state
+     view (list :capture-id (getf capture :id)
+                :pathname   image))
+    (setf (gtk:picture-paintable
+           (desktop-conversation-view-attachment-preview view))
+          texture
+          (gtk:label-text (desktop-conversation-view-attachment-label view))
+          (format nil "Screenshot: ~A" (file-namestring image))
+          (gtk:widget-visible-p (desktop-conversation-view-attachment-box view)) t
+          (gtk:widget-sensitive-p (desktop-conversation-view-capture-button view)) nil))
+  nil)
+
+(-> desktop-conversation-view--clear-attachment-widgets
+    (desktop-conversation-view)
+    null)
+(defun desktop-conversation-view--clear-attachment-widgets (view)
+  "Hide VIEW's preview, leaving any owned capture for its worker to release."
+  (setf (gtk:label-text (desktop-conversation-view-attachment-label view)) ""
+        (gtk:picture-paintable
+         (desktop-conversation-view-attachment-preview view))
+        nil
+        (gtk:widget-visible-p (desktop-conversation-view-attachment-box view)) nil
+        (gtk:widget-sensitive-p (desktop-conversation-view-capture-button view)) t
+        (gtk:widget-sensitive-p
+         (desktop-conversation-view-remove-attachment-button view)) t)
+  nil)
+
+(-> desktop-conversation-view--release-capture
+    (desktop-conversation-view (option string))
+    null)
+(defun desktop-conversation-view--release-capture (view capture-id)
+  "Ask the capture service to delete CAPTURE-ID's private directory."
+  (when capture-id
+    (when-let ((service (desktop-conversation-view--capture-service view)))
+      (desktop-capture-service-release service capture-id)))
+  nil)
+
+(-> desktop-conversation-view-release-attachment (desktop-conversation-view) null)
+(defun desktop-conversation-view-release-attachment (view)
+  "Forget and release VIEW's unsubmitted local capture."
+  (let ((attachment (desktop-conversation-view-attachment view)))
+    (when attachment
+      (desktop-conversation-view--set-attachment-state view nil)
+      (desktop-conversation-view--release-capture
+       view (getf attachment :capture-id))))
+  nil)
+
+(-> desktop-conversation-view-capture-screen (desktop-conversation-view) null)
+(defun desktop-conversation-view-capture-screen (view)
+  "Capture one local screenshot for explicit attachment without sending a message.
+
+The GTK callback only schedules work; the portal wait and image validation run
+on the capture worker. A pending capture or submission owns the composer until
+its terminal outcome."
+  (let ((composer (desktop-conversation-view-composer-state view)))
+    (unless (or (desktop-composer-state-attachment composer)
+                (desktop-composer-state-capture-pending-p composer)
+                (desktop-composer-state-submission composer))
+      (setf (desktop-composer-state-capture-pending-p composer) t)
+      (desktop-conversation-view--post-worker
+       view
+       (lambda ()
+         (let ((capture nil)
+               (texture nil)
+               (service (desktop-conversation-view--capture-service view)))
+           (if service
+               (progn
+                 (setf capture
+                       (handler-case
+                           (desktop-capture-service-capture-local service)
+                         (error ()
+                           nil)))
+                 (when capture
+                   (setf texture
+                         (handler-case
+                             (gdk:make-texture :path (getf capture :pathname))
+                           (error ()
+                             nil)))))
+               nil)
+           (desktop-conversation-view--post-main
+            view
+            (lambda ()
+              (setf (desktop-composer-state-capture-pending-p composer) nil)
+              (cond
+                (texture
+                 (desktop-conversation-view--set-attachment view capture texture))
+                (service
+                 (desktop-conversation-view--set-status
+                  view "Screen capture was unavailable."))
+                (t
+                 (desktop-conversation-view--set-status
+                  view "Screen capture is unavailable."))))))))))
+  nil)
+
+(-> desktop-conversation-view-remove-attachment
+    (desktop-conversation-view string)
+    null)
+(defun desktop-conversation-view-remove-attachment (view capture-id)
+  "Remove CAPTURE-ID's visible preview and release its private directory.
+
+A capture already admitted for submission is owned by that submission and is
+released only by its terminal outcome, so Remove is refused while a submission
+or capture is in flight."
+  (let ((attachment (desktop-conversation-view-attachment view)))
+    (when (and attachment
+               (equal capture-id (getf attachment :capture-id))
+               (not (desktop-conversation-view--submission-pending-p view))
+               (not (desktop-conversation-view--capture-pending-p view)))
+      (desktop-conversation-view--set-attachment-state view nil)
+      (desktop-conversation-view--clear-attachment-widgets view)
+      (desktop-conversation-view--release-capture view capture-id)))
+  nil)
+
+(-> desktop-conversation-view--source (desktop-conversation-view list) keyword)
+(defun desktop-conversation-view--source (view state)
+  "Return the submission provenance STATE and VIEW's steering choice select."
+  (if (desktop-conversation-view--busy-p state)
+      (if (desktop-conversation-view-steer-p view) :steering :queue)
+      :prompt))
+
+(-> desktop-conversation-view--submit-text
+    (desktop-conversation-view &key (:subscription t) (:text string) (:source keyword)
+     (:image-pathnames list) (:submission-id string))
+    t)
+(defun desktop-conversation-view--submit-text
+    (view &key subscription text source image-pathnames submission-id)
+  "Submit TEXT on a worker without ever retrying a lost reply.
+
+The server prepares supplied images before acknowledging admission, so an
+acknowledged submission can release the desktop temporary. A reply-interrupted
+outcome keeps it because the image was transported once and must not be
+captured again."
+  (handler-case
+      (progn
+        (apply #'desktop-subscription-submit
+               subscription text
+               (append (list :source        source
+                             :steer-p       (eq source :steering)
+                             :submission-id submission-id)
+                       (when image-pathnames
+                         (list :image-pathnames image-pathnames))))
+        (desktop-conversation-view--post-main
+         view
+         (lambda ()
+           (desktop-conversation-view--settle-submission
+            view submission-id :outcome :admitted))))
+    (world-terminal-request-interrupted ()
+      (desktop-conversation-view--post-main
+       view
+       (lambda ()
+         (desktop-conversation-view--settle-submission
+          view submission-id :outcome :interrupted))))
+    (error (condition)
+      (desktop-conversation-view--post-main
+       view
+       (lambda ()
+         (desktop-conversation-view--settle-submission
+          view submission-id :outcome :failed :condition condition)))))
+  submission-id)
+
+(-> desktop-conversation-view--settle-submission
+    (desktop-conversation-view string &key (:outcome keyword) (:condition t))
+    null)
+(defun desktop-conversation-view--settle-submission
+    (view submission-id &key outcome condition)
+  "Apply the terminal OUTCOME of SUBMISSION-ID to VIEW's composer state.
+
+The draft is cleared only after admission and only when it still matches the
+submitted text. A failed submission releases its image; an unknown outcome
+keeps it because the server may still need it."
+  (let* ((composer   (desktop-conversation-view-composer-state view))
+         (submission (desktop-composer-state-submission composer)))
+    (when (and submission (equal submission-id (getf submission :id)))
+      (setf (desktop-composer-state-submission composer) nil)
+      (let ((attachment      (getf submission :attachment))
+            (submitted-draft (getf submission :draft)))
+        (ecase outcome
+          (:admitted
+           (when attachment
+             (desktop-conversation-view--set-attachment-state view nil)
+             (desktop-conversation-view--clear-attachment-widgets view)
+             (desktop-conversation-view--release-capture
+              view (getf attachment :capture-id)))
+           (let ((buffer (desktop-conversation-view-composer-buffer view)))
+             (when (equal (gtk:text-buffer-text buffer) submitted-draft)
+               (setf (gtk:text-buffer-text buffer) ""))))
+          (:failed
+           (when attachment
+             (desktop-conversation-view--set-attachment-state view nil)
+             (desktop-conversation-view--clear-attachment-widgets view)
+             (desktop-conversation-view--release-capture
+              view (getf attachment :capture-id)))
+           (desktop-conversation-view--set-status view (princ-to-string condition)))
+          (:interrupted
+           (desktop-conversation-view--set-status
+            view "The submission outcome is unknown; it was not retried."))))))
+  nil)
+
+(-> desktop-conversation-view-submit (desktop-conversation-view) (option string))
+(defun desktop-conversation-view-submit (view)
+  "Submit the composer's trimmed draft and return its new identifier, or NIL.
+
+A disconnected view keeps the exact draft and preview and performs no
+submission. One in-flight submission owns the composer until its terminal
+outcome, so repeated Enter presses and Capture clicks are ignored."
+  (let* ((projection (desktop-conversation-view-projection view))
+         (state      (desktop-projection-state projection))
+         (buffer     (desktop-conversation-view-composer-buffer view))
+         (draft      (gtk:text-buffer-text buffer))
+         (text       (string-trim '(#\Space #\Tab #\Newline #\Return) draft))
+         (composer   (desktop-conversation-view-composer-state view))
+         (attachment (desktop-composer-state-attachment composer))
+         (images     (when attachment
+                       (list (getf attachment :pathname)))))
+    (cond
+      ((desktop-composer-state-submission composer)
+       nil)
+      ((desktop-composer-state-capture-pending-p composer)
+       (desktop-conversation-view--set-status
+        view "The screen capture is not ready yet.")
+       nil)
+      ((and (zerop (length text)) (null attachment))
+       nil)
+      ((eq (getf state :connection-state) :disconnected)
+       (desktop-conversation-view--set-status
+        view "The world is unavailable. Your draft is kept locally.")
+       nil)
+      (t
+       (let ((source        (desktop-conversation-view--source view state))
+             (submission-id (make-identifier))
+             (subscription  (desktop-conversation-view-subscription view)))
+         (setf (desktop-composer-state-submission composer)
+               (list :id         submission-id
+                     :text       text
+                     :draft      draft
+                     :attachment attachment))
+         (desktop-conversation-view--post-worker
+          view
+          (lambda ()
+            (desktop-conversation-view--submit-text
+             view :subscription    subscription
+                  :text            text
+                  :source          source
+                  :image-pathnames images
+                  :submission-id   submission-id)))
+         submission-id)))))
+
+(-> desktop-conversation-view--adopt (desktop-conversation-view desktop-subscription) null)
+(defun desktop-conversation-view--adopt (view subscription)
+  "Make SUBSCRIPTION and its fresh projection current in VIEW."
+  (desktop-conversation-view--disconnect-scroll-handler view)
+  (setf (desktop-conversation-view-subscription view) subscription
+        (desktop-conversation-view-projection view)
+        (desktop-subscription-projection subscription)
+        (desktop-conversation-view-last-conversations view) :unset
+        (desktop-conversation-view-last-approval-id view) :unset
+        (desktop-conversation-view-scroll-handler view) nil
+        (desktop-conversation-view-last-history view) :unset
+        (desktop-conversation-view-last-streaming-text view) :unset)
+  (let ((operations (desktop-conversation-view-operations-view view)))
+    (when operations
+      (desktop-operations-view-rebind operations subscription)))
+  (desktop-conversation-view--install-dispatch view subscription)
+  (desktop-conversation-view--render view)
+  nil)
+
+(-> desktop-conversation-view--replace-channel
+    (desktop-conversation-view string) desktop-subscription)
+(defun desktop-conversation-view--replace-channel (view channel-id)
+  "Attach CHANNEL-ID into a fresh projection and adopt it after success."
+  (let* ((old         (desktop-conversation-view-subscription view))
+         (fresh       (desktop-projection-create))
+         (replacement (desktop-subscription-switch old channel-id fresh)))
+    (desktop-conversation-view--post-main
+     view
+     (lambda ()
+       (desktop-conversation-view--adopt view replacement)
+       (desktop-conversation-view--set-status
+        view (format nil "Switched to ~A." channel-id))))
+    replacement))
+
+(-> desktop-conversation-view-select-channel
+    (desktop-conversation-view string) null)
+(defun desktop-conversation-view-select-channel (view channel-id)
+  "Switch VIEW to CHANNEL-ID, preserving the current conversation on failure."
+  (when (non-empty-string-p channel-id)
+    (desktop-conversation-view--post-worker
+     view
+     (lambda ()
+       (handler-case
+           (desktop-conversation-view--replace-channel view channel-id)
+         (error (condition)
+           (desktop-conversation-view--post-main
+            view
+            (lambda ()
+              (desktop-conversation-view--set-status
+               view (princ-to-string condition)))))))))
+  nil)
+
+(-> desktop-conversation-view-new-chat (desktop-conversation-view) null)
+(defun desktop-conversation-view-new-chat (view)
+  "Open a new server-owned channel and switch VIEW onto its fresh projection."
+  (let ((subscription (desktop-conversation-view-subscription view)))
+    (desktop-conversation-view--post-worker
+     view
+     (lambda ()
+       (handler-case
+           (let* ((configuration
+                    (when (slot-boundp subscription 'configuration)
+                      (channel-subscription-configuration subscription)))
+                  (directory (and configuration
+                                  (config :working-directory configuration)))
+                  (channel   (desktop-world-channel-open
+                              configuration
+                              :new-p     t
+                              :directory directory)))
+             (unless (non-empty-string-p channel)
+               (error 'desktop-new-channel-error
+                      :message "The world server did not name the new channel."))
+             (desktop-conversation-view--replace-channel view channel))
+         (error (condition)
+           (desktop-conversation-view--post-main
+            view
+            (lambda ()
+              (desktop-conversation-view--set-status
+               view (princ-to-string condition)))))))))
+  nil)
+
+(-> desktop-conversation-view-focus-composer (desktop-conversation-view) null)
+(defun desktop-conversation-view-focus-composer (view)
+  "Move keyboard focus to VIEW's message field."
+  (let ((composer (desktop-conversation-view-composer view)))
+    (when composer
+      (gtk:widget-grab-focus composer)))
+  nil)
+
+(-> desktop-conversation-view--insert-newline (desktop-conversation-view) null)
+(defun desktop-conversation-view--insert-newline (view)
+  "Insert one newline at the composer's cursor."
+  (gtk:text-buffer-insert-at-cursor
+   (desktop-conversation-view-composer-buffer view)
+   (string #\Newline))
+  nil)
+
+(-> desktop-conversation-view--composer-key-pressed (desktop-conversation-view t t) boolean)
+(defun desktop-conversation-view--composer-key-pressed (view key-value state)
+  "Handle RETURN-like KEY-VALUE with GTK modifier STATE for VIEW's composer."
+  (cond
+    ((not (member key-value (list +desktop-key-return+
+                                  +desktop-key-keypad-enter+)))
+     nil)
+    ((logtest +desktop-shift-mask+ (or state 0))
+     (desktop-conversation-view--insert-newline view)
+     t)
+    (t
+     (desktop-conversation-view-submit view)
+     t)))
+
+(-> desktop-conversation-view--channel-activated
+    (desktop-conversation-view t) null)
+(defun desktop-conversation-view--channel-activated (view row)
+  "Switch VIEW to the channel ROW names."
+  (let* ((index       (gtk:list-box-row-index row))
+         (identifiers (desktop-conversation-view-channel-ids view))
+         (identifier  (and index
+                           (<= 0 index)
+                           (< index (length identifiers))
+                           (nth index identifiers))))
+    (when identifier
+      (desktop-conversation-view-select-channel view identifier)))
+  nil)
+
+(-> desktop-conversation-view-create (desktop-subscription) desktop-conversation-view)
+(defun desktop-conversation-view-create (subscription)
+  "Create the GTK conversation surface for SUBSCRIPTION."
+  (let* ((projection       (desktop-subscription-projection subscription))
+         (view-widget      (gtk:make-box :orientation gtk:+orientation-vertical+
+                                         :spacing     6))
+         (navigation       (gtk:make-box :orientation gtk:+orientation-horizontal+
+                                         :spacing     8))
+         (channels-toggle  (gtk:make-button :label "Channels"))
+         (new-chat         (gtk:make-button :label "New chat"))
+         (body             (gtk:make-box :orientation gtk:+orientation-horizontal+
+                                         :spacing     8))
+         (channel-list     (gtk:make-list-box))
+         (channel-panel    (gtk:make-scrolled-window))
+         (main             (gtk:make-box :orientation gtk:+orientation-vertical+
+                                         :spacing     6))
+         (history-list     (gtk:make-list-box))
+         (history-content  (gtk:make-box :orientation gtk:+orientation-vertical+
+                                         :spacing     0))
+         (history-scroll   (gtk:make-scrolled-window))
+         (streaming        (gtk:make-label :str ""))
+         (approval-slot    (gtk:make-box :orientation gtk:+orientation-vertical+
+                                         :spacing     4))
+         (composer         (gtk:make-text-view))
+         (composer-buffer  (gtk:text-view-buffer composer))
+         (composer-scroll  (gtk:make-scrolled-window))
+         (composer-row     (gtk:make-box :orientation gtk:+orientation-horizontal+
+                                         :spacing     6))
+         (composer-actions (gtk:make-box :orientation gtk:+orientation-horizontal+
+                                         :spacing     6))
+         (capture-button   (gtk:make-button :label "Capture screen"))
+         (send-button      (gtk:make-button :label "Send"))
+         (attachment-box   (gtk:make-box :orientation gtk:+orientation-horizontal+
+                                         :spacing     6))
+         (attachment-image (gtk:make-picture))
+         (attachment-label (gtk:make-label :str ""))
+         (remove-button    (gtk:make-button :label "Remove"))
+         (steer-toggle     (gtk:make-check-button :label "Steer busy turn"))
+         (status           (gtk:make-label :str "")))
+    (setf (gtk:widget-name view-widget) "desktop-conversation-view"
+          (gtk:widget-name navigation) "desktop-conversation-nav"
+          (gtk:widget-name channels-toggle) "desktop-channels-toggle"
+          (gtk:widget-name channel-panel) "desktop-channel-panel"
+          (gtk:widget-name channel-list) "desktop-channel-list"
+          (gtk:widget-name history-list) "desktop-history-list"
+          (gtk:widget-name history-scroll) "desktop-history-scroll"
+          (gtk:widget-name streaming) "desktop-streaming-text"
+          (gtk:widget-name approval-slot) "desktop-approval-slot"
+          (gtk:widget-name composer) "desktop-composer"
+          (gtk:widget-name composer-scroll) "desktop-composer-scroll"
+          (gtk:widget-name send-button) "desktop-send"
+          (gtk:widget-name new-chat) "desktop-new-chat"
+          (gtk:widget-name steer-toggle) "desktop-steer-toggle"
+          (gtk:widget-name capture-button) "desktop-capture-screen"
+          (gtk:widget-name attachment-box) "desktop-attachment-box"
+          (gtk:widget-name attachment-image) "desktop-attachment-preview"
+          (gtk:widget-name remove-button) "desktop-attachment-remove"
+          (gtk:widget-name status) "desktop-status"
+          (gtk:widget-tooltip-text channels-toggle)
+          "Show or hide the channel list"
+          (gtk:widget-tooltip-text new-chat) "Start a new conversation"
+          (gtk:widget-tooltip-text capture-button)
+          "Capture this screen and attach it to your next message"
+          (gtk:widget-tooltip-text send-button) "Send message (Enter)"
+          (gtk:widget-tooltip-text steer-toggle)
+          "Send the next message into the running turn instead of queueing it"
+          (gtk:widget-hexpand-p view-widget) t
+          (gtk:widget-vexpand-p view-widget) t
+          (gtk:widget-hexpand-p body) t
+          (gtk:widget-vexpand-p body) t
+          (gtk:widget-vexpand-p channel-panel) t
+          (gtk:widget-size-request channel-panel) '(200 -1)
+          (gtk:widget-visible-p channel-panel) nil
+          (gtk:widget-hexpand-p main) t
+          (gtk:widget-vexpand-p main) t
+          (gtk:widget-vexpand-p history-scroll) t
+          (gtk:widget-hexpand-p history-scroll) t
+          (gtk:widget-hexpand-p composer-scroll) t
+          (gtk:widget-size-request composer-scroll) '(-1 70)
+          (gtk:label-wrap-p streaming) t
+          (gtk:label-ellipsize status)
+          gtk:+inscription-overflow-ellipsize-end+
+          (gtk:label-max-width-chars status) 28
+          (gtk:widget-hexpand-p status) t
+          (gtk:widget-halign status) gtk:+align-end+
+          (gtk:widget-hexpand-p streaming) t
+          (gtk:list-box-activate-on-single-click-p channel-list) t
+          (gtk:scrolled-window-child channel-panel) channel-list
+          (gtk:scrolled-window-child history-scroll) history-content
+          (gtk:scrolled-window-child composer-scroll) composer
+          (gtk:scrolled-window-min-content-height history-scroll) 0
+          (gtk:widget-margin-start view-widget) 8
+          (gtk:widget-margin-end view-widget) 8
+          (gtk:widget-margin-top view-widget) 2
+          (gtk:widget-margin-bottom view-widget) 2)
+    (gtk:box-append navigation channels-toggle)
+    (gtk:box-append navigation new-chat)
+    (gtk:box-append navigation status)
+    (gtk:box-append navigation steer-toggle)
+    (gtk:box-append history-content history-list)
+    (gtk:box-append history-content streaming)
+    (gtk:box-append history-content approval-slot)
+    (gtk:box-append main history-scroll)
+    (gtk:box-append attachment-box attachment-image)
+    (gtk:box-append attachment-box attachment-label)
+    (gtk:box-append attachment-box remove-button)
+    (setf (gtk:widget-visible-p attachment-box) nil
+          (gtk:widget-size-request attachment-image) '(120 90))
+    (gtk:box-append main attachment-box)
+    (gtk:box-append composer-row composer-scroll)
+    (gtk:box-append composer-actions capture-button)
+    (gtk:box-append composer-actions send-button)
+    (gtk:box-append composer-row composer-actions)
+    (gtk:box-append main composer-row)
+    (gtk:box-append body channel-panel)
+    (gtk:box-append body main)
+    (gtk:box-append view-widget navigation)
+    (gtk:box-append view-widget body)
+    (let ((view (%make-desktop-conversation-view
+                 :subscription             subscription
+                 :projection               projection
+                 :dispatcher               (desktop-main-loop-dispatcher-create)
+                 :widget                   view-widget
+                 :navigation               navigation
+                 :channels-toggle          channels-toggle
+                 :channel-panel            channel-panel
+                 :channel-list             channel-list
+                 :history-list             history-list
+                 :history-scroll           history-scroll
+                 :streaming-label          streaming
+                 :approval-slot            approval-slot
+                 :composer                 composer
+                 :composer-buffer          composer-buffer
+                 :composer-scroll          composer-scroll
+                 :send-button              send-button
+                 :new-chat-button          new-chat
+                 :status-label             status
+                 :steer-toggle             steer-toggle
+                 :capture-button           capture-button
+                 :attachment-box           attachment-box
+                 :attachment-preview       attachment-image
+                 :attachment-label         attachment-label
+                 :remove-attachment-button remove-button)))
+      (gtk:connect channel-list "row-activated"
+                   (lambda (list-box row)
+                     (declare (ignore list-box))
+                     (desktop-conversation-view--channel-activated view row)))
+      (gtk:connect channels-toggle "clicked"
+                   (lambda (button)
+                     (declare (ignore button))
+                     (setf (gtk:widget-visible-p channel-panel)
+                           (not (gtk:widget-visible-p channel-panel)))))
+      (gtk:connect new-chat "clicked"
+                   (lambda (button)
+                     (declare (ignore button))
+                     (desktop-conversation-view-new-chat view)))
+      (gtk:connect send-button "clicked"
+                   (lambda (button)
+                     (declare (ignore button))
+                     (desktop-conversation-view-submit view)))
+      (gtk:connect steer-toggle "toggled"
+                   (lambda (button)
+                     (setf (desktop-conversation-view-steer-p view)
+                           (gtk:check-button-active-p button))))
+      (gtk:connect capture-button "clicked"
+                   (lambda (button)
+                     (declare (ignore button))
+                     (desktop-conversation-view-capture-screen view)))
+      (gtk:connect remove-button "clicked"
+                   (lambda (button)
+                     (declare (ignore button))
+                     (let ((attachment
+                             (desktop-conversation-view-attachment view)))
+                       (when attachment
+                         (desktop-conversation-view-remove-attachment
+                          view (getf attachment :capture-id))))))
+      (let ((controller (gtk:make-event-controller-key)))
+        (setf (gtk:event-controller-propagation-phase controller)
+              gtk:+propagation-phase-capture+)
+        (gtk:connect controller "key-pressed"
+                     (lambda (controller key-value key-code state)
+                       (declare (ignore controller key-code))
+                       (desktop-conversation-view--composer-key-pressed
+                        view key-value state)))
+        (gtk:widget-add-controller composer controller)
+        (setf (desktop-conversation-view-key-controller view) controller))
+      (desktop-conversation-view--install-dispatch view subscription)
+      (desktop-conversation-view--render view)
+      view)))

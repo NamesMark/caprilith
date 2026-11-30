@@ -3140,3 +3140,89 @@ REASONING-CONTEXT is the retention mode its response metadata reports."
            (lambda () (null (agent-tool-wave-cleanup-snapshot job))) 5))
         (task-orchestrator-close orchestrator))))
   nil)
+
+(-> test-screen-capture-immutable-desktop () null)
+(defun test-screen-capture-immutable-desktop ()
+  "Test that server immutable mode keeps capture while unavailable captures stay out of conversations."
+  (let* ((configuration (test-configuration))
+         (root          (test-configuration-root configuration)))
+    (unwind-protect
+         (let ((registry     (make-default-tool-registry
+                              :immutable-p   t
+                              :configuration configuration))
+               (conversation (conversation-create
+                              configuration :identifier "screen-capture-immutable")))
+           (test-assert (tool-registry-find registry "screen" "capture")
+                        "server immutable mode retains screen.capture")
+           (test-assert (null (tool-registry-find registry "self" "eval"))
+                        "server immutable mode removes mutable self tools")
+           (labels
+               ((capture-result (observer call-id)
+                  (tool-registry-execute-call
+                   registry
+                   (json-object "type" "function_call"
+                               "call_id" call-id
+                               "namespace" "screen"
+                               "name" "capture"
+                               "arguments" "{}")
+                   (make-instance 'tool-context
+                                  :configuration configuration
+                                  :worker        nil
+                                  :conversation  conversation
+                                  :observer      observer)))
+
+                (append-output (call-id result)
+                  (conversation-append-provider-item
+                   conversation
+                   (json-object "type" "function_call"
+                               "call_id" call-id
+                               "namespace" "screen"
+                               "name" "capture"
+                               "arguments" "{}"))
+                  (conversation-append-tool-result
+                   conversation
+                   call-id
+                   :tool-name      "screen.capture"
+                   :output         (tool-result-content result)
+                   :content-blocks (tool-result-content-blocks result)
+                   :success-p      (tool-result-success-p result))))
+             (let ((unavailable
+                     (capture-result (callback-agent-observer-create)
+                                     "capture-unavailable")))
+               (test-assert (and (not (tool-result-success-p unavailable))
+                                 (eq (tool-result-error-code unavailable)
+                                     ':no-client)
+                                 (null (tool-result-image-attachments unavailable)))
+                            "an unavailable desktop reports no client and no image")
+               (append-output "capture-unavailable" unavailable))
+             (let ((ambiguous
+                     (capture-result
+                      (callback-agent-observer-create
+                       :capture-screen-callback
+                       (lambda (artifact-root &key cancelled-p)
+                         (declare (ignore artifact-root cancelled-p))
+                         (error 'client-capture-error
+                                :code    ':ambiguous-client
+                                :message "More than one attached desktop supports screen capture.")))
+                      "capture-ambiguous")))
+               (test-assert (and (not (tool-result-success-p ambiguous))
+                                 (eq (tool-result-error-code ambiguous)
+                                     ':ambiguous-client)
+                                 (null (tool-result-image-attachments ambiguous)))
+                            "an ambiguous desktop reports its failure and no image")
+               (append-output "capture-ambiguous" ambiguous))
+             (test-assert
+              (notany
+               (lambda (item)
+                 (let ((output (and (json-object-p item)
+                                    (json-get item "output"))))
+                   (and (vectorp output)
+                        (some (lambda (block)
+                                (and (json-object-p block)
+                                     (equal (json-get block "type")
+                                            "input_image")))
+                              output))))
+               (conversation-input-items conversation))
+              "unavailable and ambiguous captures leave no image in the conversation")))
+      (platform-delete-directory-tree *platform* root :validate t :if-does-not-exist ':ignore)))
+  nil)

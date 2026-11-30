@@ -419,6 +419,9 @@ KNOWLEDGE-P offers structured knowledge through memory: resources."
   (tool-registry-describe-namespace
    registry "fs"
    "Local image inspection.")
+  (tool-registry-describe-namespace
+   registry "screen"
+   "Explicit one-shot screen capture from the attached desktop.")
   (let ((resource-registry (tool-registry-resource-registry registry)))
     (resource-registry-register
      resource-registry
@@ -505,7 +508,12 @@ KNOWLEDGE-P offers structured knowledge through memory: resources."
             (json-object
              "path" (tool-string-property
                      "The image path, absolute or workspace-relative. Paths outside the workspace and source roots require full-access approval."))
-            '("path")))))
+            '("path")))
+          (list
+           'screen-capture-tool
+           "screen" "capture"
+           "Capture one screen image from the attached desktop when the person explicitly asks for the current screen; the image is returned directly to the model. Cancellation or an unavailable desktop captures nothing."
+           (tool-object-schema (json-object) nil))))
       (default-tools--register registry specification)))
   registry)
 
@@ -1048,14 +1056,14 @@ them."
 - Owns the terminal.
 - Composes the screen.
 - Draws the sidebar.
-Evaluation fails if no attached clients evaluate Lisp."
+Evaluation fails if no attached clients evaluate Lisp. The desktop target runs durable desktop operations in the one attached desktop client that advertises both Lisp evaluation and desktop mutation; it never falls back to a terminal or a generic evaluating client, and fails when no such desktop is attached or when more than one is."
            (tool-object-schema
             (json-object
              "forms" (tool-forms-property
                       "The forms to run in order, each string holding exactly one form.")
              "target" (json-object
-                       "type" "string" "enum" #("server" "client") "default" "server"
-                       "description" "The image the forms run in: server, the active image, or client, the attached terminal or Lisp client.")
+                       "type" "string" "enum" #("server" "client" "desktop") "default" "server"
+                       "description" "The image the forms run in: server, the active image; client, the attached terminal or Lisp client; or desktop, the one desktop client advertising both Lisp evaluation and desktop mutation.")
              "restart" (tool-restart-property)
              "restart-value" (tool-restart-value-property))
             '("forms")))

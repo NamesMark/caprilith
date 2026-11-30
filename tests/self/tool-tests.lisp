@@ -293,6 +293,87 @@
        "no-argument restart returns normally")))
   nil)
 
+(-> test-self-install-value-journal-failure-undo () null)
+(defun test-self-install-value-journal-failure-undo ()
+  "Test failed value installation and success journaling restore exact bindings."
+  (let* ((configuration             (test-configuration))
+         (root                      (test-configuration-root configuration))
+         (previous-setting          *test-self-setting*)
+         (unbound-symbol
+           (intern "TEST-SELF-INSTALL-VALUE-UNBOUND" '#:autolith))
+         (original-journal-function (symbol-function 'mutation-journal-append))
+         (conversation
+           (conversation-create configuration :identifier "self-install-value"))
+         (context
+           (make-instance 'tool-context
+                          :configuration configuration
+                          :worker        nil
+                          :conversation  conversation))
+         (set-tool
+           (tool-registry-find (make-default-tool-registry) "self" "set")))
+    (unwind-protect
+         (progn
+           (setf *test-self-setting* :baseline)
+           (when (boundp unbound-symbol)
+             (makunbound unbound-symbol))
+           (setf (symbol-function 'mutation-journal-append)
+                 (lambda (checked-configuration record)
+                   (if (and (eq (getf (rest record) :kind) :set)
+                            (eq (getf (rest record) :result) :installed))
+                       (error "Injected installed-journal failure.")
+                       (funcall original-journal-function
+                                checked-configuration
+                                record))))
+           (test-assert
+            (handler-case
+                (progn
+                  (tool-execute set-tool context
+                                (json-object "symbol" "*TEST-SELF-SETTING*"
+                                             "value" ":changed"))
+                  nil)
+              (error ()
+                t))
+            "a failed success journal rejects the setting change")
+           (test-assert (eq *test-self-setting* :baseline)
+                        "a failed success journal restores a bound global")
+           (test-assert
+            (handler-case
+                (progn
+                  (tool-execute
+                   set-tool context
+                   (json-object "symbol" "TEST-SELF-INSTALL-VALUE-UNBOUND"
+                                "value" ":temporary"))
+                  nil)
+              (error ()
+                t))
+            "a failed success journal rejects an unbound symbol change")
+           (test-assert (not (boundp unbound-symbol))
+                        "a failed success journal restores an unbound global")
+           (setf (symbol-function 'mutation-journal-append)
+                 original-journal-function)
+           (test-assert
+            (handler-case
+                (progn
+                  (tool-execute
+                   set-tool context
+                   (json-object
+                    "symbol" "*TEST-SELF-SETTING*"
+                    "value"
+                    "(progn (setf *test-self-setting* :side-effect) (error \"Rejected value.\"))"))
+                  nil)
+              (error ()
+                t))
+            "a failed value form rejects the setting change")
+           (test-assert (eq *test-self-setting* :baseline)
+                        "a failed value form restores the exact prior binding"))
+      (setf (symbol-function 'mutation-journal-append)
+            original-journal-function
+            *test-self-setting* previous-setting)
+      (when (boundp unbound-symbol)
+        (makunbound unbound-symbol))
+      (platform-delete-directory-tree *platform* root :validate t :if-does-not-exist ':ignore)))
+  nil)
+
 (-> test-self-tools () null)
 (defun test-self-tools ()
   "Test active definition installation, inspection and rollback."

@@ -77,14 +77,15 @@
      (posix--call ':create directory
                   (lambda () (sb-posix:mkdir (posix--namestring directory) #o777))))))
 
-(defmethod platform-open-new-file ((platform posix-platform) pathname)
+(defmethod platform-open-new-file ((platform posix-platform) pathname
+                                   &key (mode #o666))
   "Create a staging file through POSIX so creation errors retain their errno."
   (posix--call
    ':open pathname
    (lambda ()
      (let ((descriptor (sb-posix:open (posix--namestring pathname)
                                      (logior sb-posix:o-wronly sb-posix:o-creat sb-posix:o-excl)
-                                     #o666)))
+                                     mode)))
        (unwind-protect
             (prog1 (sb-sys:make-fd-stream descriptor :output t
                                         :element-type        '(unsigned-byte 8)

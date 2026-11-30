@@ -131,6 +131,68 @@
                       "a client that disconnects leaves the channel")))))
   nil)
 
+(-> test-client-conversation-history-display-safe () null)
+(defun test-client-conversation-history-display-safe ()
+  "Semantic history projects display-safe message rows with image labels."
+  (let* ((descriptor '(:id "image-1" :artifact "image-1.png"
+                       :source "/home/someone/.cache/caprilith/portal/screen.png"
+                       :mime "image/png" :detail "high"
+                       :width 640 :height 480))
+         (message
+           (list :message :seq 4 :time 100 :role :user
+                 :content "look" :images (list descriptor)))
+         (image-only
+           (list :message :seq 5 :time 101 :role :user
+                 :content "" :images (list descriptor)))
+         (assistant
+           (list :provider-item
+                 :seq 6 :time 102
+                 :wire-json
+                 (json-encode
+                  (json-object
+                   "type" "message" "role" "assistant"
+                   "content" (vector (json-object "type" "output_text"
+                                                  "text" "The answer"))))))
+         (tool-provider
+           (list :provider-item
+                 :seq 7 :time 103
+                 :wire-json
+                 (json-encode
+                  (json-object "type" "function_call" "name" "shell"
+                               "arguments" "{\"cmd\":\"ls\"}"))))
+         (tool-result
+           (list :tool-result :seq 8 :time 104 :call-id "call-1"
+                 :tool "shell" :status :ok :details '(:command "ls")
+                 :output "private tool output"))
+         (projection (lambda (record)
+                       (application-client-conversation-history--record record))))
+    (test-assert
+     (equal '(:sequence 4 :kind :message :role :user
+              :text "look" :images ((:label "Image attachment")))
+            (funcall projection message))
+     "a user message carries display-only image metadata")
+    (let ((image-only-row (funcall projection image-only)))
+      (test-assert (and (equal "" (getf image-only-row :text))
+                        (equal '((:label "Image attachment"))
+                               (getf image-only-row :images)))
+                   "an image-only message keeps a label without its descriptor"))
+    (let ((assistant-row (funcall projection assistant)))
+      (test-assert (and (eq :message (getf assistant-row :kind))
+                        (eq :assistant (getf assistant-row :role))
+                        (equal "The answer" (getf assistant-row :text)))
+                   "an assistant provider message becomes chat text"))
+    (test-assert (null (funcall projection tool-provider))
+                 "a provider tool call never enters history")
+    (test-assert (null (funcall projection tool-result))
+                 "a raw tool result never enters history")
+    (dolist (record (list message image-only assistant))
+      (let ((row (funcall projection record)))
+        (test-assert (not (or (search "screen.png" (princ-to-string row))
+                              (search "image-1.png" (princ-to-string row))
+                              (search "wire-json" (princ-to-string row))))
+                     "projected history carries no private paths or payloads"))))
+  nil)
+
 (-> test-client-conversation-history-structured () null)
 (defun test-client-conversation-history-structured ()
   "Test a non-presenting client pages ordered semantic history without terminal frames."
@@ -139,7 +201,8 @@
      (let* ((conversation (application-conversation application))
             (identifier   (conversation-identifier conversation))
             (connection   (world-terminal-client-connect
-                           entry :name "history snapshot"
+                           entry
+                           :name      "history snapshot"
                            :arguments '(:presents-p nil))))
        (labels ((append-message (text)
                   "Append TEXT durably and return its sequence."
@@ -148,14 +211,17 @@
 
                 (page (limit &optional before)
                   "Read one semantic history page through the native method."
-                  (let* ((reply (if before
-                                    (world-terminal-client-call
-                                     connection ':conversation-history
-                                     :conversation identifier :before-sequence before
-                                     :limit        limit)
-                                    (world-terminal-client-call
-                                     connection ':conversation-history
-                                     :conversation identifier :limit limit)))
+                  (let* ((reply
+                           (if before
+                               (world-terminal-client-call
+                                connection ':conversation-history
+                                :conversation    identifier
+                                :before-sequence before
+                                :limit           limit)
+                               (world-terminal-client-call
+                                connection ':conversation-history
+                                :conversation identifier
+                                :limit        limit)))
                          (outcome (getf reply :result)))
                     (test-assert (eq (getf outcome :outcome) ':ok)
                                  "the native conversation history method answers")
@@ -163,10 +229,14 @@
 
                 (terminal-frame-p (value)
                   "Return whether VALUE carries a terminal :ui packet."
-                  (cond ((eq value :ui) t)
-                        ((consp value) (or (terminal-frame-p (first value))
-                                           (terminal-frame-p (rest value))))
-                        (t nil))))
+                  (cond
+                    ((eq value :ui)
+                     t)
+                    ((consp value)
+                     (or (terminal-frame-p (first value))
+                         (terminal-frame-p (rest value))))
+                    (t
+                     nil))))
          (unwind-protect
               (let* ((first-sequence
                        (append-message "first history words"))
@@ -214,6 +284,122 @@
            (world-terminal-client-close connection))))))
   nil)
 
+(-> client-protocol-tests--append-filtered-calls (conversation integer) null)
+(defun client-protocol-tests--append-filtered-calls (conversation count)
+  "Append COUNT durable provider calls that project to no semantic row."
+  (loop repeat count
+        do (conversation-append-provider-item
+            conversation
+            (json-object "type" "function_call"
+                         "call_id" (make-identifier)
+                         "namespace" "shell" "name" "run"
+                         "arguments" "{\"command\":\"true\"}")))
+  nil)
+
+(-> test-client-conversation-history-filtered-pages () null)
+(defun test-client-conversation-history-filtered-pages ()
+  "Test pagination reaches a visible row beyond a full raw page of filtered records."
+  (client-protocol-tests--call
+   (lambda (application entry)
+     (let* ((conversation (application-conversation application))
+            (identifier   (conversation-identifier conversation))
+            (connection   (world-terminal-client-connect
+                           entry
+                           :name      "filtered history"
+                           :arguments '(:presents-p nil))))
+       (labels ((page (limit &optional before)
+                  "Read one semantic history page through the native method."
+                  (let* ((reply
+                           (if before
+                               (world-terminal-client-call
+                                connection ':conversation-history
+                                :conversation    identifier
+                                :before-sequence before
+                                :limit           limit)
+                               (world-terminal-client-call
+                                connection ':conversation-history
+                                :conversation identifier
+                                :limit        limit)))
+                         (outcome (getf reply :result)))
+                    (test-assert (eq (getf outcome :outcome) ':ok)
+                                 "the native conversation history method answers")
+                    (getf outcome :value)))
+
+                (say (text)
+                  "Append TEXT durably and return its sequence."
+                  (application--record-sequence
+                   (nth-value 1 (conversation-append-user-message conversation text)))))
+         (unwind-protect
+              (let ((oldest (say "oldest visible words")))
+                (client-protocol-tests--append-filtered-calls conversation 2)
+                (let ((newer (say "newer visible words")))
+                  (client-protocol-tests--append-filtered-calls conversation 2)
+                  (let* ((first-page (page 2))
+                         (records    (getf first-page :records)))
+                    (test-assert
+                     (equal (mapcar (lambda (record) (getf record :text)) records)
+                            (list "newer visible words"))
+                     "the first page over-fetches past a full filtered raw page")
+                    (test-assert (equal (getf first-page :cursor) newer)
+                                 "the first page cursor names its visible row")
+                    (test-assert (getf first-page :more-p)
+                                 "the first page reports older history")
+                    (let* ((second-page (page 2 (getf first-page :cursor)))
+                           (older       (getf second-page :records)))
+                      (test-assert
+                       (equal (mapcar (lambda (record) (getf record :sequence)) older)
+                              (list oldest))
+                       "pagination continues to the earlier visible row")
+                      (test-assert (not (getf second-page :more-p))
+                                   "the final page reports no more history")
+                      (test-assert
+                       (and (getf second-page :cursor)
+                            (getf first-page :cursor)
+                            (< (getf second-page :cursor) (getf first-page :cursor))
+                            (null (intersection
+                                   (mapcar (lambda (record) (getf record :sequence)) records)
+                                   (mapcar (lambda (record) (getf record :sequence)) older))))
+                       "each continuation makes progress without repeating rows")
+                      (test-assert
+                       (equal (mapcar (lambda (record) (getf record :text))
+                                      (append records older))
+                              (list "newer visible words" "oldest visible words"))
+                       "filtered records never reach the client")))))
+           (world-terminal-client-close connection))))))
+  nil)
+
+(-> test-client-conversation-history-entirely-filtered () null)
+(defun test-client-conversation-history-entirely-filtered ()
+  "Test entirely filtered history reports exhaustion without an unusable cursor."
+  (client-protocol-tests--call
+   (lambda (application entry)
+     (let* ((conversation (application-conversation application))
+            (identifier   (conversation-identifier conversation))
+            (connection   (world-terminal-client-connect
+                           entry
+                           :name      "filtered only"
+                           :arguments '(:presents-p nil))))
+       (unwind-protect
+            (progn
+              (client-protocol-tests--append-filtered-calls conversation 4)
+              (let* ((reply
+                       (world-terminal-client-call
+                        connection ':conversation-history
+                        :conversation identifier
+                        :limit        2))
+                     (page
+                       (getf (getf reply :result) :value)))
+                (test-assert (eq (getf (getf reply :result) :outcome) ':ok)
+                             "the native conversation history method answers")
+                (test-assert (null (getf page :records))
+                             "entirely filtered history returns no rows")
+                (test-assert (null (getf page :cursor))
+                             "entirely filtered history has no unusable cursor")
+                (test-assert (not (getf page :more-p))
+                             "entirely filtered history reports exhaustion")))
+         (world-terminal-client-close connection)))))
+  nil)
+
 (-> test-client-approval-snapshot-fresh () null)
 (defun test-client-approval-snapshot-fresh ()
   "Test a fresh non-presenting client reads and settles the authoritative approval."
@@ -223,7 +409,8 @@
             (lock       (make-lock "approval snapshot test"))
             (published  nil)
             (connection (world-terminal-client-connect
-                         entry :name "approval snapshot"
+                         entry
+                         :name      "approval snapshot"
                          :arguments '(:presents-p nil)
                          :event-function
                          (lambda (event)
@@ -296,6 +483,49 @@
             (host    (world-server--find-host server channel)))
        (funcall function (world-host-application host)
                 (world-terminal--find-record configuration channel)))))
+  nil)
+
+(-> test-client-desktop-mutation-handshake () null)
+(defun test-client-desktop-mutation-handshake ()
+  "Test desktop mutation is an explicit attachment capability, absent for old peers and terminals."
+  (client-protocol-tests--call
+   (lambda (application record)
+     (let ((terminal (test-world-terminal--present record :evaluates-p t))
+           (desktop  (world-terminal-client-connect
+                      record :name "desktop" :evaluates-p t
+                             :arguments '(:desktop-mutation-p t :speaks "v9")))
+           (legacy   (world-terminal-client-connect
+                      record :name "legacy-desktop" :evaluates-p t)))
+       (unwind-protect
+            (let ((desktop-client (find "desktop" (application-clients application)
+                                        :key #'channel-client-name :test #'string=))
+                  (legacy-client  (find "legacy-desktop" (application-clients application)
+                                        :key #'channel-client-name :test #'string=)))
+              (test-assert
+               (and desktop-client
+                    (channel-client-desktop-mutation-p desktop-client)
+                    (channel-client-evaluates-p desktop-client)
+                    (attachment-desktop-mutation-p
+                     (channel-client-attachment desktop-client))
+                    (attachment-evaluates-p
+                     (channel-client-attachment desktop-client)))
+               "a peer that advertises both capabilities exposes them together")
+              (test-assert
+               (and legacy-client
+                    (not (channel-client-desktop-mutation-p legacy-client))
+                    (attachment-evaluates-p
+                     (channel-client-attachment legacy-client)))
+               "an old evaluator is admitted and is not inferred to mutate the desktop")
+              (let ((terminal-client (find "terminal" (application-clients application)
+                                           :key #'channel-client-name :test #'string=)))
+                (test-assert
+                 (and terminal-client
+                      (not (attachment-desktop-mutation-p
+                            (channel-client-attachment terminal-client))))
+                 "a presenting terminal is not a desktop mutation attachment")))
+         (world-terminal-client-close legacy)
+         (world-terminal-client-close desktop)
+         (world-terminal-client-close terminal)))))
   nil)
 
 (-> test-client-protocol-version-tolerance () null)
@@ -875,4 +1105,691 @@
                (job-cancel work :reason ':shutdown))
              (when waiter
                (join-thread waiter))))))))
+  nil)
+
+
+;;;; -- Client Screen Capture --
+
+(defstruct (client-protocol-tests--raw-peer
+            (:constructor client-protocol-tests--raw-peer-create))
+  "One raw structured client whose received packets a test inspects."
+  (socket  nil)
+  (stream  nil)
+  (thread  nil)
+  (stopped nil)
+  (lock    (make-lock "Capture test peer"))
+  (packets nil))
+
+(-> client-protocol-tests--raw-peer-open
+    (cons &key (:name string) (:arguments list))
+    client-protocol-tests--raw-peer)
+(defun client-protocol-tests--raw-peer-open (record &key (name "peer") arguments)
+  "Attach a raw structured client to RECORD stating ARGUMENTS and return its unbuffered peer."
+  (multiple-value-bind (socket stream)
+      (daemon-connect (world-terminal--record-port (rest record)))
+    (handler-case
+        (progn
+          (daemon-write-packet
+           stream
+           (list :world-terminal-request
+                 :version   *daemon-protocol-version*
+                 :token     (world-terminal--record-token (rest record))
+                 :operation ':client
+                 :arguments (list* :name name :approves-p t arguments)))
+          (unless (eq (first (daemon-read-response stream ':client)) ':attached)
+            (error "The raw capture peer was not attached."))
+          (let* ((peers   (client-protocol-tests--raw-peer-create :socket socket :stream stream))
+                 (stopped (list nil))
+                 (lock    (client-protocol-tests--raw-peer-lock peers)))
+            (setf (client-protocol-tests--raw-peer-stopped peers) stopped
+                  (client-protocol-tests--raw-peer-thread peers)
+                  (make-thread
+                   (lambda ()
+                     (handler-case
+                         (loop until (first stopped)
+                               do (if (listen stream)
+                                      (let ((packet (daemon-read-packet stream)))
+                                        (unless packet
+                                          (return))
+                                        (with-lock-held (lock)
+                                          (push packet
+                                                (client-protocol-tests--raw-peer-packets peers))))
+                                      (sleep 0.005)))
+                       (error () nil)))
+                   :name (format nil "Raw capture peer ~A" name)))
+            peers))
+      (error (condition)
+        (ignore-errors (sb-bsd-sockets:socket-close socket))
+        (error condition)))))
+
+(-> client-protocol-tests--raw-peer-send (client-protocol-tests--raw-peer list) null)
+(defun client-protocol-tests--raw-peer-send (peer packet)
+  "Write PACKET to PEER without waiting for its reply."
+  (daemon-write-packet (client-protocol-tests--raw-peer-stream peer) packet)
+  nil)
+
+(-> client-protocol-tests--raw-peer-await
+    (client-protocol-tests--raw-peer keyword &key (:timeout number) (:test function))
+    (option list))
+(defun client-protocol-tests--raw-peer-await (peer tag &key (timeout 10) (test (constantly t)))
+  "Return PEER's first packet of TAG that TEST accepts, or NIL when none comes in time."
+  (let ((deadline (+ (get-internal-real-time)
+                     (* timeout internal-time-units-per-second)))
+        (found    nil))
+    (loop
+      (with-lock-held ((client-protocol-tests--raw-peer-lock peer))
+        (setf found (find-if (lambda (packet)
+                               (and (eq (first packet) tag) (funcall test packet)))
+                             (reverse (client-protocol-tests--raw-peer-packets peer)))))
+      (cond
+        (found
+         (return found))
+        ((>= (get-internal-real-time) deadline)
+         (return nil))
+        (t
+         (sleep 0.005))))))
+
+(-> client-protocol-tests--raw-peer-count (client-protocol-tests--raw-peer keyword) integer)
+(defun client-protocol-tests--raw-peer-count (peer tag)
+  "Return how many packets of TAG PEER has received."
+  (with-lock-held ((client-protocol-tests--raw-peer-lock peer))
+    (count tag (client-protocol-tests--raw-peer-packets peer) :key #'first)))
+
+(-> client-protocol-tests--raw-peer-call (client-protocol-tests--raw-peer list) (option list))
+(defun client-protocol-tests--raw-peer-call (peer packet)
+  "Send PACKET and return PEER's reply to its command identifier."
+  (let ((identifier (getf (rest packet) :id)))
+    (client-protocol-tests--raw-peer-send peer packet)
+    (client-protocol-tests--raw-peer-await
+     peer ':reply :test (lambda (reply) (eql (getf (rest reply) :id) identifier)))))
+
+(-> client-protocol-tests--raw-peer-close (client-protocol-tests--raw-peer) null)
+(defun client-protocol-tests--raw-peer-close (peer)
+  "Stop PEER's reader, close its socket and join its reader thread."
+  (let ((stopped (client-protocol-tests--raw-peer-stopped peer)))
+    (when (consp stopped)
+      (setf (first stopped) t))
+    (ignore-errors
+     (sb-bsd-sockets:socket-shutdown (client-protocol-tests--raw-peer-socket peer)
+                                     :direction ':io))
+    (ignore-errors (sb-bsd-sockets:socket-close (client-protocol-tests--raw-peer-socket peer)))
+    (let ((thread (client-protocol-tests--raw-peer-thread peer)))
+      (when (and thread (not (eq thread (current-thread))))
+        (join-thread thread))))
+  nil)
+
+(-> client-protocol-tests--capture-root (pathname) pathname)
+(defun client-protocol-tests--capture-root (parent)
+  "Create and return a canonical private capture root beneath PARENT."
+  (let ((directory (uiop:ensure-directory-pathname (merge-pathnames "captures/" parent))))
+    (ensure-directories-exist directory)
+    (platform-make-private *platform* directory)
+    (uiop:ensure-directory-pathname (platform-truename *platform* directory))))
+
+(-> client-protocol-tests--write-screen (pathname) pathname)
+(defun client-protocol-tests--write-screen (pathname)
+  "Write the valid one-pixel test PNG to PATHNAME."
+  (ensure-directories-exist pathname)
+  (with-open-file (stream pathname
+                          :direction    ':output
+                          :if-exists    ':supersede
+                          :element-type '(unsigned-byte 8))
+    (write-sequence (base64-string-to-usb8-array *test-conversation-tiny-png*) stream))
+  pathname)
+
+(-> client-protocol-tests--capture-paths (list pathname) (values string string pathname pathname))
+(defun client-protocol-tests--capture-paths (packet root)
+  "Return the identifiers and exact paths of the (:capture ...) PACKET asked of ROOT."
+  (let* ((identifier (getf (rest packet) :id))
+         (directory  (getf (rest packet) :directory))
+         (request-directory
+           (uiop:ensure-directory-pathname
+            (merge-pathnames (make-pathname :directory (list ':relative directory)) root)))
+         (pathname   (merge-pathnames (make-pathname :name "screen" :type "png")
+                                      request-directory)))
+    (values identifier directory request-directory pathname)))
+
+(-> client-protocol-tests--start-capture
+    (application pathname &key (:cancelled-p (option function)) (:seconds (option number)))
+    t)
+(defun client-protocol-tests--start-capture (application artifact-root &key cancelled-p seconds)
+  "Start APPLICATION-CAPTURE-SCREEN and return its thread, completion semaphore and outcome cell."
+  (let ((done    (sb-thread:make-semaphore))
+        (outcome (list nil nil)))
+    (values
+     (make-thread
+      (lambda ()
+        (unwind-protect
+             (let ((*client-capture-seconds* (or seconds *client-capture-seconds*)))
+               (handler-case
+                   (setf (first outcome) ':ok
+                         (second outcome)
+                         (application-capture-screen application artifact-root
+                                                     :cancelled-p cancelled-p))
+                 (error (condition)
+                   (setf (first outcome) ':error
+                         (second outcome) condition))))
+          (sb-thread:signal-semaphore done)))
+      :name "Capture caller")
+     done
+     outcome)))
+
+(-> client-protocol-tests--capture-code
+    (application pathname &key (:cancelled-p (option function)))
+    (values (option keyword) (option string)))
+(defun client-protocol-tests--capture-code (application artifact-root &key cancelled-p)
+  "Call APPLICATION-CAPTURE-SCREEN and return a CLIENT-CAPTURE-ERROR's code and message, or NIL."
+  (handler-case
+      (progn (application-capture-screen application artifact-root :cancelled-p cancelled-p)
+             (values nil nil))
+    (client-capture-error (condition)
+      (values (tool-error-code condition) (autolith-error-message condition)))))
+
+(-> client-protocol-tests--capture-pending
+    (application string)
+    (option client-capture))
+(defun client-protocol-tests--capture-pending (application identifier)
+  "Return IDENTIFIER's pending capture in APPLICATION's channel, or NIL."
+  (find identifier (client-hub-captures (application-client-hub application))
+        :key #'client-capture-identifier :test #'string=))
+
+(-> test-application-capture-strict-routing () null)
+(defun test-application-capture-strict-routing ()
+  "Test exactly one capture-capable desktop is selected, never a terminal or generic client.
+
+Zero eligible desktops and two eligible desktops are explicit errors with no
+fallback, while a controlling terminal and a generic evaluating client stay
+attached."
+  (client-protocol-tests--call
+   (lambda (application record)
+     (let* ((parent        (test-configuration-root (application-configuration application)))
+            (root          (client-protocol-tests--capture-root parent))
+            (artifact-root (merge-pathnames "capture-artifacts/" parent))
+            (seen          nil)
+            (event-lock    (make-lock "Generic capture events"))
+            (terminal      (test-world-terminal--present record :evaluates-p t))
+            (generic       (world-terminal-client-connect
+                            record :name    "generic"
+                            :event-function (lambda (event)
+                                              (with-lock-held (event-lock)
+                                                (push event seen)))))
+            (desktop       (client-protocol-tests--raw-peer-open
+                            record :name "capture-desktop"
+                            :arguments   (list :captures-p   t
+                                               :capture-root (uiop:native-namestring root)))))
+       (flet ((client (name)
+                "Return APPLICATION's attached client named NAME."
+                (find name (application-clients application)
+                      :key #'channel-client-name :test #'string=)))
+         (unwind-protect
+              (progn
+                (test-assert
+                 (and (not (attachment-captures-p
+                            (channel-client-attachment (client "terminal"))))
+                      (not (attachment-captures-p
+                            (channel-client-attachment (client "generic"))))
+                      (attachment-captures-p
+                       (channel-client-attachment (client "capture-desktop"))))
+                 "only the desktop that advertised capture is capture-capable")
+                (multiple-value-bind (thread done outcome)
+                    (client-protocol-tests--start-capture application artifact-root)
+                  (unwind-protect
+                       (let ((packet (client-protocol-tests--raw-peer-await desktop ':capture)))
+                         (test-assert packet
+                                      "the one capture-capable desktop receives the request")
+                         (test-assert (= 1 (client-protocol-tests--raw-peer-count desktop ':capture))
+                                      "the desktop receives exactly one capture request")
+                         (multiple-value-bind (identifier directory request-directory pathname)
+                             (client-protocol-tests--capture-paths packet root)
+                           (declare (ignore identifier request-directory))
+                           (test-assert (and (stringp directory) (plusp (length directory)))
+                                        "the request names a relative directory")
+                           (client-protocol-tests--write-screen pathname)
+                           (client-protocol-tests--raw-peer-send
+                            desktop (list :captured
+                                          :id 1
+                                          :capture     (getf (rest packet) :id)
+                                          :succeeded-p t
+                                          :pathname    (uiop:native-namestring pathname))))
+                         (test-assert (sb-thread:wait-on-semaphore done :timeout 10)
+                                      "the capture completes")
+                         (test-assert (and (eq (first outcome) ':ok)
+                                           (typep (second outcome) 'image-attachment))
+                                      "one image attachment is prepared"))
+                    (join-thread thread)))
+                (test-assert (null (find-if (lambda (event) (eq (first event) ':capture))
+                                            (with-lock-held (event-lock) (reverse seen))))
+                             "a generic client never receives a capture request")
+                (client-protocol-tests--raw-peer-close desktop)
+                (setf desktop nil)
+                (test-assert (task-tests--wait-until
+                              (lambda () (null (client "capture-desktop"))) 10)
+                             "the capture desktop leaves before the fallback checks")
+                (test-assert
+                 (eq ':no-client
+                     (nth-value 0 (client-protocol-tests--capture-code
+                                   application artifact-root)))
+                 "with no capture-capable desktop the operation is an explicit error")
+                (let ((first  (client-protocol-tests--raw-peer-open
+                               record :name "capture-one"
+                               :arguments   (list :captures-p   t
+                                                  :capture-root (uiop:native-namestring root))))
+                      (second (client-protocol-tests--raw-peer-open
+                               record :name "capture-two"
+                               :arguments   (list :captures-p   t
+                                                  :capture-root (uiop:native-namestring root)))))
+                  (unwind-protect
+                       (test-assert
+                        (eq ':ambiguous-client
+                            (nth-value 0 (client-protocol-tests--capture-code
+                                          application artifact-root)))
+                        "two capture-capable desktops are an explicit ambiguity")
+                    (client-protocol-tests--raw-peer-close second)
+                    (client-protocol-tests--raw-peer-close first))))
+           (when desktop
+             (client-protocol-tests--raw-peer-close desktop))
+           (world-terminal-client-close generic)
+           (world-terminal-client-close terminal))))))
+  nil)
+
+(-> test-application-capture-origin-and-reply () null)
+(defun test-application-capture-origin-and-reply ()
+  "Test capture replies are authenticated by origin, identifier and state.
+
+A wrong attachment, malformed metadata, unknown or replayed identifiers and a
+non-boolean status take nothing and leave the pending capture as it was."
+  (client-protocol-tests--call
+   (lambda (application record)
+     (let* ((parent        (test-configuration-root (application-configuration application)))
+            (root          (client-protocol-tests--capture-root parent))
+            (artifact-root (merge-pathnames "capture-artifacts/" parent))
+            (original      #'image-input-prepare)
+            (prepared      0)
+            (entered       (sb-thread:make-semaphore))
+            (release       (sb-thread:make-semaphore))
+            (desktop       (client-protocol-tests--raw-peer-open
+                            record :name "capture-desktop"
+                            :arguments   (list :captures-p   t
+                                               :capture-root (uiop:native-namestring root))))
+            (other         (client-protocol-tests--raw-peer-open record :name "other")))
+       (unwind-protect
+            (test-call-with-function-replacements
+             (list (list 'image-input-prepare
+                         (lambda (source artifact-root)
+                           (incf prepared)
+                           (sb-thread:signal-semaphore entered)
+                           (sb-thread:wait-on-semaphore release :timeout 10)
+                           (funcall original source artifact-root))))
+             (lambda ()
+               (multiple-value-bind (thread done outcome)
+                   (client-protocol-tests--start-capture application artifact-root)
+                 (unwind-protect
+                      (let ((packet (client-protocol-tests--raw-peer-await desktop ':capture)))
+                        (multiple-value-bind (identifier directory request-directory pathname)
+                            (client-protocol-tests--capture-paths packet root)
+                          (declare (ignore directory request-directory))
+                          (client-protocol-tests--write-screen pathname)
+                          (flet ((reply (id capture &rest fields)
+                                   "Answer as a desktop would with ID and CAPTURE."
+                                   (client-protocol-tests--raw-peer-call
+                                    desktop (list* :captured :id id :capture capture fields)))
+                                 (accepted-p (reply)
+                                   "Return whether the server took REPLY."
+                                   (getf (rest reply) :accepted-p))
+                                 (unchanged-p ()
+                                   "Return true while the pending capture is untouched."
+                                   (let ((pending (client-protocol-tests--capture-pending
+                                                   application identifier)))
+                                     (and pending
+                                          (null (client-capture-answer pending))))))
+                            (test-assert
+                             (and (not (accepted-p
+                                        (client-protocol-tests--raw-peer-call
+                                         other (list :captured :id 100 :capture identifier
+                                                     :succeeded-p t
+                                                     :pathname    (uiop:native-namestring pathname)))))
+                                  (unchanged-p))
+                             "another attachment cannot answer the capture")
+                            (test-assert
+                             (and (not (accepted-p
+                                        (reply 101 identifier :succeeded-p t
+                                               :pathname                   (uiop:native-namestring pathname)
+                                               :metadata                   '(:broken))))
+                                  (unchanged-p))
+                             "malformed metadata is refused")
+                            (test-assert
+                             (and (not (accepted-p
+                                        (reply 102 (make-identifier) :succeeded-p nil)))
+                                  (unchanged-p))
+                             "an unknown capture identifier is refused")
+                            (test-assert
+                             (and (not (accepted-p
+                                        (reply 103 identifier :succeeded-p "yes"
+                                               :pathname                   (uiop:native-namestring pathname))))
+                                  (unchanged-p))
+                             "a mismatched command and capture status is refused")
+                            (test-assert
+                             (accepted-p
+                              (reply 104 identifier :succeeded-p t
+                                     :pathname                   (uiop:native-namestring pathname)))
+                             "the exact canonical screen.png is accepted")
+                            (test-assert (sb-thread:wait-on-semaphore entered :timeout 10)
+                                         "the accepted image reaches preparation")
+                            (test-assert
+                             (not (accepted-p
+                                   (reply 105 identifier :succeeded-p t
+                                          :pathname                   (uiop:native-namestring pathname))))
+                             "a replayed answer is refused")
+                            (test-assert
+                             (let ((pending (client-protocol-tests--capture-pending
+                                             application identifier)))
+                               (and pending
+                                    (getf (client-capture-answer pending) :succeeded-p)))
+                             "refused answers do not overwrite the accepted one")
+                            (sb-thread:signal-semaphore release)
+                            (test-assert (sb-thread:wait-on-semaphore done :timeout 10)
+                                         "the capture completes")
+                            (test-assert (and (eq (first outcome) ':ok)
+                                              (typep (second outcome) 'image-attachment)
+                                              (= 1 prepared))
+                                         "exactly one image attachment is prepared")
+                            (test-assert
+                             (null (client-protocol-tests--capture-pending application identifier))
+                             "the pending capture is cleared after success"))))
+                   (join-thread thread)))))
+         (sb-thread:signal-semaphore release))
+       (client-protocol-tests--raw-peer-close other)
+       (client-protocol-tests--raw-peer-close desktop))))
+  nil)
+
+(-> test-application-capture-rejects-untrusted-path () null)
+(defun test-application-capture-rejects-untrusted-path ()
+  "Test capture pathnames outside the exact negotiated request are refused before preparation.
+
+Synthetic files outside the allowed request directory are never read, even
+through traversal, a symlink, another request directory or another root."
+  (client-protocol-tests--call
+   (lambda (application record)
+     (let* ((parent        (test-configuration-root (application-configuration application)))
+            (root          (client-protocol-tests--capture-root parent))
+            (second-root   (client-protocol-tests--capture-root
+                            (merge-pathnames "second/" parent)))
+            (artifact-root (merge-pathnames "capture-artifacts/" parent))
+            (outside       (merge-pathnames "outside/" parent))
+            (sentinel      (merge-pathnames "screen.png" outside))
+            (original      #'image-input-prepare)
+            (prepared      0)
+            (desktop       (client-protocol-tests--raw-peer-open
+                            record :name "capture-desktop"
+                            :arguments   (list :captures-p   t
+                                               :capture-root (uiop:native-namestring root)))))
+       (unwind-protect
+            (test-call-with-function-replacements
+             (list (list 'image-input-prepare
+                         (lambda (source artifact-root)
+                           (incf prepared)
+                           (funcall original source artifact-root))))
+             (lambda ()
+               (client-protocol-tests--write-screen sentinel)
+               (multiple-value-bind (thread done outcome)
+                   (client-protocol-tests--start-capture application artifact-root)
+                 (unwind-protect
+                      (let ((packet (client-protocol-tests--raw-peer-await desktop ':capture)))
+                        (multiple-value-bind (identifier directory request-directory pathname)
+                            (client-protocol-tests--capture-paths packet root)
+                          (declare (ignore pathname))
+                          (let ((command-id 100))
+                            (flet ((refuse (label candidate)
+                                     "Send CANDIDATE as a successful capture and assert refusal."
+                                     (let ((reply
+                                             (client-protocol-tests--raw-peer-call
+                                              desktop
+                                              (list :captured :id (incf command-id)
+                                                    :capture identifier :succeeded-p t
+                                                    :pathname (uiop:native-namestring candidate)))))
+                                       (test-assert
+                                        (and (not (getf (rest reply) :accepted-p))
+                                             (let ((pending
+                                                     (client-protocol-tests--capture-pending
+                                                      application identifier)))
+                                               (and pending
+                                                    (null (client-capture-answer pending))))
+                                             (zerop prepared))
+                                        label))))
+                              (refuse "an absolute pathname outside the allowed root is refused"
+                                      sentinel)
+                              (refuse "a relative pathname is refused"
+                                      (platform-pathname "screen.png"))
+                              (refuse "traversal beneath the request is refused"
+                                      (merge-pathnames
+                                       "screen.png"
+                                       (merge-pathnames
+                                        (make-pathname :directory (list :relative :up "outside"))
+                                        request-directory)))
+                              (let ((wrong (client-protocol-tests--write-screen
+                                            (merge-pathnames
+                                             "screen.png"
+                                             (merge-pathnames
+                                              (make-pathname :directory (list :relative directory))
+                                              (merge-pathnames "wrong/" root))))))
+                                (refuse "a different request directory is refused" wrong))
+                              (let ((other-root
+                                      (client-protocol-tests--write-screen
+                                       (merge-pathnames
+                                        "screen.png"
+                                        (merge-pathnames
+                                         (make-pathname :directory (list :relative directory))
+                                         second-root)))))
+                                (refuse "a pathname under another root is refused" other-root))
+                              (let ((link (merge-pathnames "screen.png" request-directory)))
+                                (ensure-directories-exist link)
+                                (sb-posix:symlink (uiop:native-namestring sentinel)
+                                                  (uiop:native-namestring link))
+                                (refuse "a symlink escaping the request is refused" link)
+                                (platform-delete-file *platform* link))
+                              (test-assert (zerop prepared)
+                                           "no untrusted pathname reached image preparation")
+                              (let ((link (merge-pathnames "screen.png" request-directory)))
+                                (client-protocol-tests--write-screen link)
+                                (test-assert
+                                 (getf (rest (client-protocol-tests--raw-peer-call
+                                              desktop
+                                              (list :captured :id 199
+                                                    :capture identifier :succeeded-p t
+                                                    :pathname (uiop:native-namestring link))))
+                                       :accepted-p)
+                                 "the exact canonical screen.png is accepted")
+                                (test-assert (sb-thread:wait-on-semaphore done :timeout 10)
+                                             "the capture completes")
+                                (test-assert (and (eq (first outcome) ':ok)
+                                                  (typep (second outcome) 'image-attachment)
+                                                  (= 1 prepared))
+                                             "only the trusted image is prepared"))))))
+                   (join-thread thread))))))
+       (client-protocol-tests--raw-peer-close desktop))))
+  nil)
+
+(-> client-protocol-tests--capture-success
+    (application &key (:record cons) (:root pathname) (:artifact-root pathname) (:name string))
+    list)
+(defun client-protocol-tests--capture-success
+    (application &key record root artifact-root (name "capture-success"))
+  "Capture one synthetic frame through a raw desktop NAME and return the release packet and answer."
+  (let ((desktop (client-protocol-tests--raw-peer-open
+                  record
+                  :name      name
+                  :arguments (list :captures-p   t
+                                   :capture-root (uiop:native-namestring root)))))
+    (unwind-protect
+         (multiple-value-bind (thread done outcome)
+             (client-protocol-tests--start-capture application artifact-root)
+           (unwind-protect
+                (let* ((packet     (client-protocol-tests--raw-peer-await desktop ':capture))
+                       (identifier (getf (rest packet) :id))
+                       (pathname   (nth-value 3 (client-protocol-tests--capture-paths packet root))))
+                  (client-protocol-tests--write-screen pathname)
+                  (client-protocol-tests--raw-peer-send
+                   desktop (list :captured :id 1 :capture identifier :succeeded-p t
+                                 :pathname (uiop:native-namestring pathname)))
+                  (let ((release (client-protocol-tests--raw-peer-await desktop ':release-capture)))
+                    (sb-thread:wait-on-semaphore done :timeout 10)
+                    (list :identifier identifier
+                          :release    release
+                          :outcome    outcome
+                          :pending    (client-protocol-tests--capture-pending
+                                       application identifier))))
+             (join-thread thread)))
+      (client-protocol-tests--raw-peer-close desktop))))
+
+(-> test-application-capture-lifecycle () null)
+(defun test-application-capture-lifecycle ()
+  "Test capture preparation, release, cancellation, failure, disconnect and timeout.
+
+Success prepares exactly one image and releases the desktop. An injected
+preparation failure, cancellation, disconnect and timeout all reject the
+request normally or as an explicit error and clear the pending capture. An old
+peer that never advertised capture remains a valid attachment."
+  (client-protocol-tests--call
+   (lambda (application record)
+     (let* ((parent        (test-configuration-root (application-configuration application)))
+            (root          (client-protocol-tests--capture-root parent))
+            (artifact-root (merge-pathnames "capture-artifacts/" parent)))
+       ;; Success: one prepared image, release after preparation, no pending capture.
+       (let* ((result  (client-protocol-tests--capture-success
+                        application :record record :root root
+                        :artifact-root artifact-root))
+              (release (getf result :release)))
+         (test-assert (and (eq (first (getf result :outcome)) ':ok)
+                           (typep (second (getf result :outcome)) 'image-attachment))
+                      "a successful capture prepares exactly one image attachment")
+         (test-assert (and release
+                           (equal (getf (rest release) :id) (getf result :identifier)))
+                      "release names the capture after success")
+         (test-assert (null (getf result :pending))
+                      "success clears the pending capture"))
+       ;; Injected preparation failure still releases and clears.
+       (let ((attempts 0))
+         (test-call-with-function-replacements
+          (list (list 'image-input-prepare
+                      (lambda (&rest arguments)
+                        (declare (ignore arguments))
+                        (incf attempts)
+                        (error "Injected capture preparation failure."))))
+          (lambda ()
+            (let* ((desktop (client-protocol-tests--raw-peer-open
+                             record
+                             :name      "capture-failing"
+                             :arguments (list :captures-p   t
+                                              :capture-root (uiop:native-namestring root)))))
+              (unwind-protect
+                   (multiple-value-bind (thread done outcome)
+                       (client-protocol-tests--start-capture application artifact-root)
+                     (unwind-protect
+                          (let* ((packet     (client-protocol-tests--raw-peer-await desktop ':capture))
+                                 (identifier (getf (rest packet) :id))
+                                 (pathname   (nth-value 3
+                                                        (client-protocol-tests--capture-paths
+                                                         packet root))))
+                            (client-protocol-tests--write-screen pathname)
+                            (client-protocol-tests--raw-peer-send
+                             desktop (list :captured :id 1 :capture identifier
+                                           :succeeded-p t
+                                           :pathname    (uiop:native-namestring pathname)))
+                            (sb-thread:wait-on-semaphore done :timeout 10)
+                            (test-assert (and (eq (first outcome) ':error)
+                                              (search "Injected capture preparation failure"
+                                                      (princ-to-string (second outcome)))
+                                              (= 1 attempts))
+                                         "an injected preparation failure reaches the caller")
+                            (let ((release (client-protocol-tests--raw-peer-await
+                                            desktop ':release-capture)))
+                              (test-assert (and release
+                                                (equal (getf (rest release) :id) identifier))
+                                           "release follows a preparation failure"))
+                            (test-assert
+                             (null (client-protocol-tests--capture-pending
+                                    application identifier))
+                             "a preparation failure clears the pending capture"))
+                        (join-thread thread)))
+                (client-protocol-tests--raw-peer-close desktop))))))
+       ;; Cancellation returns normal NIL, releases and clears.
+       (let* ((desktop   (client-protocol-tests--raw-peer-open
+                          record
+                          :name      "capture-cancelled"
+                          :arguments (list :captures-p   t
+                                           :capture-root (uiop:native-namestring root))))
+              (cancelled nil))
+         (unwind-protect
+              (multiple-value-bind (thread done outcome)
+                  (client-protocol-tests--start-capture
+                   application artifact-root :cancelled-p (lambda () cancelled))
+                (unwind-protect
+                     (let* ((packet     (client-protocol-tests--raw-peer-await desktop ':capture))
+                            (identifier (getf (rest packet) :id)))
+                       (setf cancelled t)
+                       (sb-thread:wait-on-semaphore done :timeout 10)
+                       (test-assert (and (eq (first outcome) ':ok)
+                                         (null (second outcome)))
+                                    "cancellation returns normal NIL without retry")
+                       (let ((release (client-protocol-tests--raw-peer-await
+                                       desktop ':release-capture)))
+                         (test-assert (and release
+                                           (equal (getf (rest release) :id) identifier))
+                                      "cancellation releases the pending request"))
+                       (test-assert
+                        (null (client-protocol-tests--capture-pending application identifier))
+                        "cancellation clears the pending capture"))
+                  (join-thread thread)))
+           (client-protocol-tests--raw-peer-close desktop)))
+       ;; Disconnect clears the pending capture and reports the client left.
+       (let ((desktop (client-protocol-tests--raw-peer-open
+                       record
+                       :name      "capture-disconnect"
+                       :arguments (list :captures-p   t
+                                        :capture-root (uiop:native-namestring root)))))
+         (multiple-value-bind (thread done outcome)
+             (client-protocol-tests--start-capture application artifact-root)
+           (unwind-protect
+                (let* ((packet     (client-protocol-tests--raw-peer-await desktop ':capture))
+                       (identifier (getf (rest packet) :id)))
+                  (client-protocol-tests--raw-peer-close desktop)
+                  (sb-thread:wait-on-semaphore done :timeout 10)
+                  (test-assert (and (eq (first outcome) ':error)
+                                    (eq (tool-error-code (second outcome)) ':client-left))
+                               "a leaving desktop is an explicit capture error")
+                  (test-assert
+                   (null (client-protocol-tests--capture-pending application identifier))
+                   "a leaving desktop clears the pending capture"))
+             (join-thread thread))))
+       ;; Timeout clears the pending capture and reports no answer.
+       (let ((desktop (client-protocol-tests--raw-peer-open
+                       record
+                       :name      "capture-timeout"
+                       :arguments (list :captures-p   t
+                                        :capture-root (uiop:native-namestring root)))))
+         (unwind-protect
+              (multiple-value-bind (thread done outcome)
+                  (client-protocol-tests--start-capture application artifact-root :seconds 0)
+                (unwind-protect
+                     (progn
+                       (sb-thread:wait-on-semaphore done :timeout 10)
+                       (test-assert (and (eq (first outcome) ':error)
+                                         (eq (tool-error-code (second outcome)) ':timeout))
+                                    "a missing answer is an explicit timeout")
+                       (test-assert (zerop (length (client-hub-captures
+                                                    (application-client-hub application))))
+                                    "a timeout clears the pending capture"))
+                  (join-thread thread)))
+           (client-protocol-tests--raw-peer-close desktop)))
+       ;; An old peer without capture fields stays valid and is not capture-capable.
+       (let ((legacy (world-terminal-client-connect record :name "legacy-capture")))
+         (unwind-protect
+              (let ((client (find "legacy-capture" (application-clients application)
+                                  :key #'channel-client-name :test #'string=)))
+                (test-assert (and client
+                                  (not (channel-client-captures-p client))
+                                  (not (attachment-captures-p
+                                        (channel-client-attachment client))))
+                             "an old peer handshake without capture fields remains valid"))
+           (world-terminal-client-close legacy))))))
   nil)

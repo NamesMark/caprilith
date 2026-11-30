@@ -16,12 +16,18 @@
 ;;; :value CHOICE), (:work-finished :kind KIND :outcome OUTCOME :idle-p
 ;;; IDLE-P) and (:state :state STATE). A client that evaluates is also sent
 ;;; (:evaluation :id ID :forms SOURCES [:restart NAME] [:restart-value
-;;; SOURCE]). The client writes commands, each with an :id it chooses:
+;;; SOURCE]). A client that says :captures-p when it attaches, with the
+;;; :capture-root private directory it writes beneath, is sent
+;;; (:capture :id ID :directory RELATIVE-DIRECTORY) and later
+;;; (:release-capture :id ID). The client writes commands, each with an :id
+;;; it chooses:
 ;;;
 ;;;   (:submit :id N :text TEXT [:images PATHNAMES] [:steer-p BOOLEAN])
 ;;;   (:cancel :id N)
 ;;;   (:answer :id N :approval ID :value CHOICE)
 ;;;   (:evaluated :id N :evaluation ID :succeeded-p BOOLEAN :text TEXT)
+;;;   (:captured :id N :capture ID :succeeded-p BOOLEAN
+;;;              [:pathname PATH] [:metadata METADATA] [:text TEXT])
 ;;;   (:mode :id N :value MODE)
 ;;;   (:state :id N)
 ;;;   (:invoke :id N :arguments ENCODED-NATIVE-ARGUMENTS)
@@ -69,11 +75,21 @@
   (let* ((application (channel-endpoint-application session))
          (arguments   (world-terminal--request-field request :arguments))
          (name        (getf arguments :name))
+         (captures-p  (not (null (getf arguments :captures-p))))
+         (capture-root
+          (when captures-p
+            (handler-case (client-capture--root (getf arguments :capture-root))
+              (world-terminal-error (condition)
+                (daemon-write-packet stream (list :error :message (autolith-error-message condition)))
+                (return-from world-terminal--serve-client nil)))))
          (client      (channel-client-create
                        :name                 (if (non-empty-string-p name) name "client")
                        :approves-p           (getf arguments :approves-p t)
                        :evaluates-p          (not (null (getf arguments :evaluates-p)))
                        :cancels-evaluation-p (eq (getf arguments :cancels-evaluation-p) t)
+                       :desktop-mutation-p   (not (null (getf arguments :desktop-mutation-p)))
+                       :captures-p           captures-p
+                       :capture-root         capture-root
                        :presents-p           (not (null (getf arguments :presents-p)))
                        :watches-p            (not (null (getf arguments :watches-p)))
                        :pid                  (let ((pid (getf arguments :client-pid)))
@@ -325,13 +341,26 @@ whatever would change the channel."
                (application-clients-publish
                 application (list :work-finished :kind ':submission
                                   :submission (getf arguments :submission) :outcome ':done))
-               (application-input-controller--handle-submission
-                controller
-                (user-message-input-create
-                 :text            text
-                 :image-pathnames (mapcar #'image-input-validate-pathname images)
-                 :submission      (getf arguments :submission))
-                :steer-p (not (null (getf arguments :steer-p)))))
+               (let* ((validated
+                        (mapcar #'image-input-validate-pathname images))
+                      (conversation
+                        (and validated
+                             (slot-boundp application 'conversation)
+                             (application-conversation application)))
+                      (prepared
+                        (when conversation
+                          (conversation--prepare-images conversation validated))))
+                 (unless (or (null validated) conversation)
+                   (refuse "The server conversation cannot own submitted images."))
+                 (application-input-controller--handle-submission
+                  controller
+                  (user-message-input-create
+                   :text            text
+                   :image-pathnames validated
+                   :prepared-image-records
+                   (mapcar #'image-attachment-record prepared)
+                   :submission      (getf arguments :submission))
+                  :steer-p (not (null (getf arguments :steer-p))))))
            (list :busy-p (application-input-controller-busy-p controller))))
         (:cancel
          (list :accepted-p
@@ -352,6 +381,15 @@ whatever would change the channel."
                                                    :succeeded-p (getf arguments :succeeded-p)
                                                    :text        (getf arguments :text)
                                                    :sections    (getf arguments :sections)))))
+        (:captured
+         (list :accepted-p
+               (and (client-capture-reply-p (cons :captured arguments))
+                    (application-answer-capture application (getf arguments :capture)
+                                                :attachment  attachment
+                                                :succeeded-p (getf arguments :succeeded-p)
+                                                :pathname    (getf arguments :pathname)
+                                                :metadata    (getf arguments :metadata)
+                                                :text        (getf arguments :text)))))
         (:mode
          (let ((mode (getf arguments :value)))
            (unless (member mode (application-client-permission-modes))

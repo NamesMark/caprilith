@@ -10050,3 +10050,69 @@
                           "a later request does not inherit an exhaustion notice"))
         (terminal-ui-stop (application-ui application)))))
   nil)
+
+(-> test-pending-publication-preserves-prepared-images () null)
+(defun test-pending-publication-preserves-prepared-images ()
+  "A queued image survives shutdown and appends after pending-publication restore."
+  (let* ((configuration (test-configuration))
+         (root          (test-configuration-root configuration))
+         (terminal      (make-instance 'waiting-recording-terminal :columns 60))
+         (ui            (terminal-ui-create :terminal terminal))
+         (conversation  (conversation-create configuration :identifier "pending-image"))
+         (source        (merge-pathnames "pending-image.png" root))
+         (application   nil)
+         (controller    nil)
+         (restored      nil)
+         (prepared      nil)
+         (artifact      nil))
+    (unwind-protect
+         (progn
+           (configuration-ensure-directories configuration)
+           (ensure-directories-exist source)
+           (with-open-file (stream source :direction    ':output
+                                          :element-type '(unsigned-byte 8)
+                                          :if-exists    ':supersede)
+             (write-sequence (base64-string-to-usb8-array
+                              *test-conversation-tiny-png*)
+                             stream))
+           (setf application
+                 (make-instance 'application
+                                :configuration configuration
+                                :conversation  conversation
+                                :ui            ui))
+           (terminal-ui-start ui)
+           (setf controller (application-input-controller-create application))
+           (setf prepared (conversation--prepare-images conversation (list source)))
+           (setf artifact (image-attachment-pathname (first prepared)))
+           (test-assert
+            (application-input-controller--enqueue
+             controller ':message
+             (user-message-input-create
+              :text            "queued image"
+              :image-pathnames (list source)
+              :prepared-image-records
+              (mapcar #'image-attachment-record prepared)))
+            "the image input is queued for a pending turn")
+           (application-input-controller--prepare-shutdown controller ':restart)
+           (test-assert (probe-file artifact)
+                        "shutdown keeps the prepared image named by pending publication")
+           (setf restored
+                 (make-instance 'application-input-controller
+                                :application application :main-thread (current-thread)))
+           (application-input-controller--load-pending restored)
+           (let* ((work  (application-input-controller--state restored :work-items))
+                  (input (second (first work))))
+             (test-assert (typep input 'user-message-input)
+                          "the queued image input is restored")
+             (multiple-value-bind (ignored record)
+                 (conversation-append-user-message conversation input)
+               (declare (ignore ignored))
+               (test-assert (probe-file artifact)
+                            "the restored input still names its prepared artifact")
+               (test-assert (= 1 (length (getf (rest record) :images)))
+                            "the restored queued image appends exactly once"))))
+      (when controller
+        (setf (application-input-controller application) nil))
+      (when application
+        (terminal-ui-stop (application-ui application)))))
+  nil)

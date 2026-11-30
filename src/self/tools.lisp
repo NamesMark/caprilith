@@ -416,18 +416,20 @@ choices, so the caller may retry with RESTART-NAME and RESTART-VALUE-SOURCE."
       (error (condition)
         (error (self--positioned-failure condition position (length sources)))))))
 
-(-> self--evaluation-target (hash-table) (member :server :client))
+(-> self--evaluation-target (hash-table) (member :server :client :desktop))
 (defun self--evaluation-target (arguments)
-  "Return the image ARGUMENTS' forms run in: the server's unless they name the client."
+  "Return the image ARGUMENTS' forms run in: the server's unless they name a client."
   (multiple-value-bind (value present-p) (gethash "target" arguments)
     (cond
       ((or (not present-p) (equal value "server"))
        ':server)
       ((equal value "client")
        ':client)
+      ((equal value "desktop")
+       ':desktop)
       (t
        (error 'tool-error :tool-name "self.eval"
-                          :message   "target must be server or client.")))))
+                          :message   "target must be server, client, or desktop.")))))
 
 (-> self--evaluate-in-active-image
     (configuration list &key (:restart-name (option string))
@@ -480,7 +482,12 @@ part of the reconstructible state."
           (:client
            (agent-observer-evaluate-on-client (tool-context-observer context) sources
                                               :restart-name         restart-name
-                                              :restart-value-source restart-value-source)))
+                                              :restart-value-source restart-value-source))
+          (:desktop
+           (agent-observer-evaluate-on-client (tool-context-observer context) sources
+                                              :restart-name         restart-name
+                                              :restart-value-source restart-value-source
+                                              :target               ':desktop)))
       (tool-success text :details (and evaluation (list :evaluation evaluation))))))
 
 (-> self--positioned-failure (error integer integer) error)
@@ -928,21 +935,40 @@ authoritative; entries without the record are judged by source revision."
      (format nil "The definition was compiled and installed in package ~A."
              (package-name package)))))
 
-(defmethod tool-execute ((tool self-set-tool)
-                         (context tool-context)
-                         (arguments hash-table))
-  "Set one active global binding after journaling its previous value."
-  (declare (ignore tool))
+(-> self--undo-failed-value-installation (function serious-condition) null)
+(defun self--undo-failed-value-installation (undo-action original-condition)
+  "Run UNDO-ACTION or signal corruption retaining both failure conditions."
+  (handler-case
+      (funcall undo-action)
+    (error (restoration-condition)
+      (error 'active-image-corruption
+             :message
+             "A failed value mutation could not restore the active image."
+             :original-condition    original-condition
+             :restoration-condition restoration-condition)))
+  nil)
+
+(-> self-install-value
+    (configuration string string &key (:package package)
+                   (:restart-name (option string))
+                   (:restart-value-source (option string)))
+    list)
+(defun self-install-value
+    (configuration name value-source
+     &key (package (find-package '#:autolith)) restart-name
+          restart-value-source)
+  "Set NAME's global binding from VALUE-SOURCE, restoring it on any failure."
   (with-live-mutation
     (let* ((identifier       (make-identifier))
-           (symbol           (self-resolve-symbol
-                              (tool-argument arguments "symbol" :required t)))
-           (value-source     (tool-argument arguments "value" :required t))
-           (configuration    (tool-context-configuration context))
-           (previous         (and (boundp symbol)
-                                  (sbcl-worker-render-value (symbol-value symbol))))
+           (symbol           (self-resolve-symbol name :package package))
            (previous-bound-p (boundp symbol))
-           (previous-value   (and (boundp symbol) (symbol-value symbol))))
+           (previous-value   (and previous-bound-p (symbol-value symbol)))
+           (previous         (and previous-bound-p
+                                  (sbcl-worker-render-value previous-value)))
+           (undo-action
+             (lambda ()
+               (value-binding-restore
+                symbol (list previous-bound-p previous-value)))))
       (mutation-journal-append
        configuration
        (list :mutation
@@ -954,45 +980,64 @@ authoritative; entries without the record are judged by source revision."
              :proposed value-source
              :result   ':pending))
       (handler-case
-          (let ((value (self-call-with-restarts
-                        (lambda ()
-                          (let ((evaluated (eval (self-read-form value-source))))
-                            (setf (symbol-value symbol) evaluated)
-                            evaluated))
-                        :restart-name         (tool-argument arguments "restart")
-                        :restart-value-source (tool-argument arguments
-                                                             "restart-value"))))
+          (let ((record nil))
+            (self-call-with-restarts
+             (lambda ()
+               (setf (symbol-value symbol)
+                     (eval (self-read-form value-source))))
+             :restart-name         restart-name
+             :restart-value-source restart-value-source)
+            (setf record
+                  (mutation-journal-append
+                   configuration
+                   (list :mutation
+                         :kind :set
+                         :id identifier
+                         :lineage  *active-image-lineage-identifier*
+                         :target   (write-to-string symbol)
+                         :previous previous
+                         :proposed value-source
+                         :result   ':installed)))
+            (setf (gethash identifier *exploratory-undo-actions*)
+                  undo-action)
+            record)
+        (error (condition)
+          (let ((reported-condition condition))
+            (handler-case
+                (self--undo-failed-value-installation undo-action condition)
+              (active-image-corruption (corruption)
+                (setf reported-condition corruption)))
             (mutation-journal-append
              configuration
              (list :mutation
                    :kind :set
                    :id identifier
-                   :lineage  *active-image-lineage-identifier*
-                   :target   (write-to-string symbol)
-                   :previous previous
-                   :proposed value-source
-                   :result   ':installed))
-            (setf (gethash identifier *exploratory-undo-actions*)
-                  (lambda ()
-                    (value-binding-restore symbol
-                                           (list previous-bound-p previous-value))))
-            (tool-success
-             (format nil "~S is now ~A."
-                     symbol
-                     (sbcl-worker-render-value value))))
-        (error (condition)
-          (mutation-journal-append
-           configuration
-           (list :mutation
-                 :kind :set
-                 :id identifier
-                 :lineage   *active-image-lineage-identifier*
-                 :target    (write-to-string symbol)
-                 :previous  previous
-                 :proposed  value-source
-                 :result    ':failed
-                 :condition (bounded-string condition :limit 2000)))
-          (error condition))))))
+                   :lineage   *active-image-lineage-identifier*
+                   :target    (write-to-string symbol)
+                   :previous  previous
+                   :proposed  value-source
+                   :result    ':failed
+                   :condition (bounded-string reported-condition :limit 2000)))
+            (error reported-condition)))))))
+
+(defmethod tool-execute ((tool self-set-tool)
+                         (context tool-context)
+                         (arguments hash-table))
+  "Set one active global binding after journaling its previous value."
+  (declare (ignore tool))
+  (let* ((name   (tool-argument arguments "symbol" :required t))
+         (symbol (self-resolve-symbol name)))
+    (self-install-value (tool-context-configuration context)
+                        name
+                        (tool-argument arguments "value" :required t)
+                        :restart-name
+                        (tool-argument arguments "restart")
+                        :restart-value-source
+                        (tool-argument arguments "restart-value"))
+    (tool-success
+     (format nil "~S is now ~A."
+             symbol
+             (sbcl-worker-render-value (symbol-value symbol))))))
 
 
 ;;;; -- Form-Aware Source Persistence --

@@ -803,7 +803,10 @@
 
 (define-test-suite client-protocol
   test-client-protocol-channel
+  test-client-conversation-history-display-safe
   test-client-conversation-history-structured
+  test-client-conversation-history-filtered-pages
+  test-client-conversation-history-entirely-filtered
   test-client-approval-snapshot-fresh
   test-client-operation-admission
   test-client-operation-catalog-authority
@@ -812,13 +815,21 @@
   test-client-subscription-presentation-boundary
   test-client-subscription-attachment-cursor
   test-client-subscription-closure-wakes-waiter
+  test-client-subscription-unexpected-close-default
   test-client-subscription-reconnect-drain-admission
   test-client-subscription-replay-refusal-wakes-waiter
+  test-client-subscription-submit-images
   test-client-approval-terminal-arbitration
   test-client-work-values
   test-client-work-shutdown
   test-client-protocol-disconnect
   test-client-protocol-start-failure
+  test-client-desktop-mutation-handshake
+  test-client-subscription-capture-root-recomputed
+  test-application-capture-strict-routing
+  test-application-capture-origin-and-reply
+  test-application-capture-rejects-untrusted-path
+  test-application-capture-lifecycle
   test-client-protocol-version-tolerance
   test-client-protocol-packet-limit
   test-client-protocol-cursor-tail
@@ -828,7 +839,8 @@
   test-client-evaluation-request
   test-client-evaluation-structured-client
   test-client-evaluation-terminal-client
-  test-self-eval-client-target)
+  test-self-eval-client-target
+  test-self-eval-desktop-target-strict-routing)
 
 (define-test-suite world-sidebar
   test-world-repository-groups
@@ -1016,6 +1028,7 @@
 
 (define-test-suite conversation
   test-conversation-image-input
+  test-screen-capture-conversation-reload
   test-conversation-inherited-reference
   test-conversation-ephemeral-tool-projection
   test-conversation-ephemeral-append-interruption
@@ -1275,6 +1288,7 @@
   test-tool-registry-restrict
   test-tool-result-overflow
   test-workspace-tools
+  test-screen-capture-tool-image
   test-workspace-tool-outside-paths)
 
 (define-test-suite search-tool
@@ -1306,6 +1320,7 @@
   test-self-foreign-definition-lifecycle
   test-mutation-journal-tail-repair
   test-self-tools
+  test-self-install-value-journal-failure-undo
   test-self-definition-installation-rollback
   test-self-application-command-definitions
   test-self-restart-selection
@@ -1423,6 +1438,7 @@
   test-agent-exclusive-tool-waves
   test-agent-parallel-tool-failure
   test-agent-parallel-fatal-propagation
+  test-screen-capture-immutable-desktop
   test-agent-tool-search-round)
 
 (define-test-suite task-agent
@@ -1747,6 +1763,7 @@
   test-working-directory-command
   test-effort-switch
   test-pending-publication-lock-boundaries
+  test-pending-publication-preserves-prepared-images
   test-pending-input-persistence)
 
 (define-test-suite application-tool-outcomes

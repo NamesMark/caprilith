@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Caprilith
+GenericName=Autolith Desktop
+Comment=Native desktop client for a running Autolith world
+Exec=caprilith
+Terminal=false
+Categories=Development;
+Keywords=Autolith;Caprilith;agent;desktop;
+StartupNotify=true

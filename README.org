@@ -113,6 +113,103 @@ Then start Autolith:
 autolith
 #+END_SRC
 
+* Caprilith desktop
+
+Caprilith is Autolith's optional GTK4 desktop shell. It attaches to an
+already-running Autolith world over the native channel protocol; it never
+starts, stops, or restarts the world and its jobs.
+
+**Prerequisites
+
+GTK4, Cairo, and GObject Introspection runtime libraries must be installed on
+the host. The Lisp dependencies are pinned in =qlfile= and installed by
+=./script/bootstrap=. The base =autolith= system stays headless and does not
+load GTK.
+
+**Launch
+
+Start Autolith first, then launch the desktop through its desktop entry or from
+a source checkout:
+
+#+BEGIN_SRC sh
+./bin/caprilith
+./bin/caprilith --profile work
+#+END_SRC
+
+One desktop child may use a given profile at a time. The launcher takes an
+exclusive per-profile lock below =$XDG_RUNTIME_DIR/caprilith/= and exits with a
+clear already-running message when another instance holds it. Closing the
+window releases the lock and closes only the desktop attachment; the world
+server, its agent, and any running jobs continue.
+
+**Using the window
+
+- The channel sidebar lists existing conversations. Selecting one opens its
+  most recent conversation in the current workspace.
+- *New chat* creates a fresh server-owned conversation and moves the desktop
+  subscription to it.
+- Clicking the avatar or composer focuses the message field. Press *Enter* to
+  send and *Shift+Enter* for a newline. A busy agent receives queued input
+  unless *Steer busy turn* is selected.
+- Pending command and tool approvals appear inline; allow or deny returns
+  through the native channel. The authoritative approval state stays on the
+  server across reconnects.
+- *Capture screen* attaches one portal-selected screenshot to the next prompt,
+  or the agent can call =screen.capture= when it needs the current screen. Both
+  use the one-shot XDG Screenshot portal, and its native source-selection and
+  consent UI remains visible. Cancellation or denial captures nothing and is
+  not retried. There is no timer, watcher, shortcut, or open screen stream.
+  Server-requested capture directories are deleted after a successful reply
+  or failure, on disconnect, and on desktop startup. A capture attached from
+  the composer is local: it survives an unexpected reconnect or channel switch
+  until the message is admitted, the person removes it, or the window closes.
+  An image whose submission outcome is unknown is retained and never retried.
+  Only the selected image becomes conversation content; with a remote provider
+  it leaves the machine. Capture remains available in immutable mode, and the
+  desktop never starts, stops, or restarts the world or its jobs.
+- The jobs view lists jobs, fetches transcripts, sends input, and cancels.
+  Settings expose models, permission modes, and reduced motion. Provider
+  credentials remain server-side.
+- An unexpected disconnect reconnects with bounded backoff. Each new
+  attachment fetches fresh history and approval state before newer events.
+- Durable desktop edits use =self.eval= with =target desktop=. Generic client
+  evaluation is ephemeral; reconstructible definitions and settings use the
+  child-local =desktop-mutation-*= calls, then =desktop-commit-async= with the
+  child's =desktop-process-controller=. Commits are clean-probed before
+  selection. The mutation view shows pending work, bounded redacted failures,
+  confirmed generations, and replay skips. A confirmed rollback selects the
+  ancestor and requests supervised restart; immutable mode disables desktop
+  mutation and reconnects, and disabling restores it only on the next
+  attachment. See the guide's live-definitions section for exact forms.
+
+** Capri companion art and license
+
+Selected Capri sprites and animations are used by the Caprilith desktop under
+the [[https://polyformproject.org/licenses/noncommercial/1.0.0/][PolyForm Noncommercial 1.0.0]] license.
+
+Required Notice: Copyright 2026 Lachy (https://github.com/lachydotmcg)
+Required Notice: Anyone who uses Capri's code, art, animations or any of its other assets must credit the Capri project (https://github.com/lachydotmcg/capri-desktop). Capri's art and animations are by her artist, who prefers to stay private. Parts made by others keep their own licences, listed in its README.
+
+The bundled notice files are
+[[file:assets/capri/LICENSE.md][assets/capri/LICENSE.md]] and
+[[file:assets/capri/THIRD-PARTY-NOTICES.md][assets/capri/THIRD-PARTY-NOTICES.md]].
+The Capri project and its art live at
+https://github.com/lachydotmcg/capri-desktop.
+
+Autolith's own code remains under the [[file:LICENSE][ISC license]]. The Capri
+art and animations in =assets/capri= are separately licensed and are not
+covered by ISC.
+
+**Development checks
+
+All work stays local; do not push commits or project data to a remote. Run the
+desktop checks with the same selectors as the base runner:
+
+#+BEGIN_SRC sh
+./script/check-desktop --suite desktop --jobs 1
+./script/check
+#+END_SRC
+
 * Update
 If you want to pull an update, you can do so easily:
 

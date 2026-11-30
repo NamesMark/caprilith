@@ -55,6 +55,10 @@
   ()
   (:documentation "A tool that performs provider-backed web search."))
 
+(defclass screen-capture-tool (tool)
+  ()
+  (:documentation "A tool that captures one image from the attached desktop."))
+
 (defclass self-tool (tool)
   ()
   (:documentation "A tool whose operation targets the active Autolith image."))

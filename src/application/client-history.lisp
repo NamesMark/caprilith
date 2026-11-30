@@ -205,6 +205,7 @@
                   (list (list* :ui :operation ':transcript-history fields)) state)))
       (channel-presentation-replay presentation)))
 
+
 ;;;; -- Structured Conversation History --
 
 ;;; A structured client reads semantic records, never the terminal's rendered
@@ -217,14 +218,39 @@
 (defparameter *application-client-conversation-history-character-limit* 196608
   "Maximum semantic text in one structured client history page.")
 
-(-> application-client-conversation-history--record (list) list)
+(-> application-client-conversation-history--image-metadata (list) list)
+(defun application-client-conversation-history--image-metadata (descriptors)
+  "Return display-safe labels for DESCRIPTORS without their private details."
+  (loop for descriptor in descriptors
+        when (listp descriptor)
+          collect (list :label "Image attachment")))
+
+(-> application-client-conversation-history--record (list) (option list))
 (defun application-client-conversation-history--record (record)
-  "Project durable RECORD as a semantic client value, not terminal rendering."
+  "Project durable RECORD as a display-safe semantic client value, or NIL.
+
+Raw tool results, provider calls and state records are chat noise, so only
+visible user and assistant messages leave the server."
   (let ((properties (rest record)))
-    (list :sequence (application--record-sequence record)
-          :kind     (first record)
-          :role     (getf properties :role)
-          :text     (conversation-record-search-text record))))
+    (case (first record)
+      (:message
+       (let ((images (application-client-conversation-history--image-metadata
+                      (getf properties :images))))
+         (append (list :sequence (application--record-sequence record)
+                       :kind     :message
+                       :role     (getf properties :role)
+                       :text     (conversation-record-search-text record))
+                 (when images
+                   (list :images images)))))
+      (:provider-item
+       (let ((text (conversation--record-preview record)))
+         (when (non-empty-string-p text)
+           (list :sequence (application--record-sequence record)
+                 :kind     :message
+                 :role     :assistant
+                 :text     text))))
+      (otherwise
+       nil))))
 
 (-> application-client-conversation-history
     (application &key (:conversation (option string))
@@ -250,31 +276,46 @@
     (let ((count (min limit *application-client-conversation-history-limit*)))
       (with-recursive-lock-held ((application-render-lock application))
         (with-recursive-lock-held ((conversation-append-lock current))
-          (multiple-value-bind (records candidate-count)
-              (application--history-page-records
-               application (or before-sequence (application-client-history--cut application))
-               count)
-            (let ((selected  nil)
-                  (remaining *application-client-conversation-history-character-limit*)
-                  (cursor    nil))
-              (dolist (record (reverse records))
-                (let* ((semantic (application-client-conversation-history--record record))
-                       (text     (getf semantic :text))
-                       (size     (if text (length text) 0)))
-                  (when (> size remaining)
-                    (if selected
-                        (return)
-                        (let ((bounded (bounded-string text :limit remaining)))
-                          (setf (getf semantic :text) bounded
-                                size (length bounded)))))
-                  (decf remaining size)
-                  (setf cursor (getf semantic :sequence))
-                  (push semantic selected)))
-              (list :conversation (conversation-identifier current)
-                    :records      selected
-                    :cursor       cursor
-                    :more-p       (or (> candidate-count count)
-                                      (< (length selected) (length records)))))))))))
+          (let ((floor     (or before-sequence
+                               (application-client-history--cut application)))
+                (selected  nil)
+                (remaining *application-client-conversation-history-character-limit*)
+                (cursor    nil)
+                (more-p    nil))
+            (loop
+             (multiple-value-bind (records candidate-count)
+                 (application--history-page-records application floor count)
+               (let ((budget-stop-p nil))
+                 (dolist (record (reverse records))
+                   (when-let ((semantic
+                                (application-client-conversation-history--record
+                                 record)))
+                     (let* ((text (getf semantic :text))
+                            (size (if text (length text) 0)))
+                       (when (> size remaining)
+                         (if selected
+                             (setf budget-stop-p t)
+                             (let ((bounded (bounded-string text :limit remaining)))
+                               (setf (getf semantic :text) bounded
+                                     size (length bounded)))))
+                       (unless budget-stop-p
+                         (decf remaining size)
+                         (setf cursor (getf semantic :sequence))
+                         (push semantic selected)))))
+                 ;; A page without a displayable row must continue below its
+                 ;; oldest raw record, because the desktop reads one page.
+                 (cond
+                   (selected
+                    (setf more-p (or (> candidate-count count) budget-stop-p))
+                    (return))
+                   ((and records (> candidate-count count))
+                    (setf floor (application--record-sequence (first records))))
+                   (t
+                    (return))))))
+            (list :conversation (conversation-identifier current)
+                  :records      selected
+                  :cursor       cursor
+                  :more-p       more-p)))))))
 
 (-> application-client-history-load (application &key (:conversation string) (:before-sequence integer)) list)
 (defun application-client-history-load (application &key conversation before-sequence)

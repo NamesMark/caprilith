@@ -40,6 +40,24 @@
     :reader        channel-client-cancels-evaluation-p
     :type          boolean
     :documentation "Whether this client explicitly supports evaluation cancellation.")
+   (desktop-mutation-p
+    :initarg       :desktop-mutation-p
+    :initform      nil
+    :reader        channel-client-desktop-mutation-p
+    :type          boolean
+    :documentation "Whether this client supports durable mutation of its own desktop.")
+   (captures-p
+    :initarg       :captures-p
+    :initform      nil
+    :reader        channel-client-captures-p
+    :type          boolean
+    :documentation "Whether this client supports one-shot screen capture.")
+   (capture-root
+    :initarg       :capture-root
+    :initform      nil
+    :reader        channel-client-capture-root
+    :type          (option pathname)
+    :documentation "The canonical private directory this client writes captures beneath, or NIL.")
    (presents-p
     :initarg       :presents-p
     :initform      nil
@@ -123,6 +141,11 @@
     :accessor      client-hub-evaluations
     :type          list
     :documentation "The evaluations the channel waits for clients to finish.")
+   (captures
+    :initform      nil
+    :accessor      client-hub-captures
+    :type          list
+    :documentation "The screen captures the channel waits for clients to finish.")
    (usage
     :initform      nil
     :accessor      client-hub-usage
@@ -545,16 +568,20 @@ waiting caller owns the pool; cancellation never interrupts the channel thread."
 
 (-> channel-client-create
     (&key (:socket t) (:stream stream) (:transport-lock t) (:name string) (:approves-p boolean)
-          (:evaluates-p boolean) (:cancels-evaluation-p boolean) (:presents-p boolean)
-          (:watches-p boolean) (:pid (option (integer 1))))
+          (:evaluates-p boolean) (:cancels-evaluation-p boolean) (:desktop-mutation-p boolean)
+          (:captures-p boolean) (:capture-root (option pathname))
+          (:presents-p boolean) (:watches-p boolean) (:pid (option (integer 1))))
     channel-client)
 (defun channel-client-create
     (&key socket stream transport-lock (name "client") (approves-p t) evaluates-p cancels-evaluation-p
-          presents-p watches-p pid)
+          desktop-mutation-p captures-p capture-root presents-p watches-p pid)
   "Create a structured client and its deferred output attachment."
   (let ((client (make-instance 'channel-client :name name :approves-p approves-p
                                                :evaluates-p          evaluates-p
                                                :cancels-evaluation-p cancels-evaluation-p
+                                               :desktop-mutation-p   desktop-mutation-p
+                                               :captures-p           captures-p
+                                               :capture-root         capture-root
                                                :presents-p           presents-p
                                                :watches-p            watches-p
                                                :pid                  pid)))
@@ -593,6 +620,14 @@ waiting caller owns the pool; cancellation never interrupts the channel thread."
 (defmethod attachment-cancels-evaluation-p ((transport channel-client-transport))
   "Return the cancellation support advertised by TRANSPORT's structured client."
   (channel-client-cancels-evaluation-p (channel-client-transport-client transport)))
+
+(defmethod attachment-desktop-mutation-p ((transport channel-client-transport))
+  "Return whether TRANSPORT's structured client supports durable desktop mutation."
+  (channel-client-desktop-mutation-p (channel-client-transport-client transport)))
+
+(defmethod attachment-captures-p ((transport channel-client-transport))
+  "Return whether TRANSPORT's structured client supports one-shot screen capture."
+  (channel-client-captures-p (channel-client-transport-client transport)))
 
 (defmethod image-daemon:attachment-release-transport ((transport channel-client-transport))
   "Shut down TRANSPORT, unregister its client and wake approvals; the daemon closes it."

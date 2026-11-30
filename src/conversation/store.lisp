@@ -2092,6 +2092,34 @@ copied."
         (conversation--delete-image-attachments attachments)
         (error condition)))))
 
+(-> conversation-prepared-image-attachments (conversation list) list)
+(defun conversation-prepared-image-attachments (conversation records)
+  "Return CONVERSATION's already-prepared image attachments named by RECORDS."
+  (let ((attachments nil))
+    (handler-case
+        (progn
+          (dolist (record records)
+            (push (image-attachment-from-record
+                   record (conversation-image-artifact-root conversation))
+                  attachments))
+          (nreverse attachments))
+      (error (condition)
+        (conversation--delete-image-attachments attachments)
+        (error condition)))))
+
+(-> conversation-delete-prepared-images (conversation list) null)
+(defun conversation-delete-prepared-images (conversation records)
+  "Delete server-prepared images named by RECORDS when their input is discarded."
+  (let ((root (conversation-image-artifact-root conversation)))
+    (with-recursive-lock-held (*image-input-publication-lock*)
+      (dolist (record records)
+        (let ((pathname (merge-pathnames (getf record :artifact) root)))
+          (when (gethash pathname *image-input-publication-roots*)
+            (when (probe-file pathname)
+              (delete-file pathname))
+            (remhash pathname *image-input-publication-roots*))))))
+  nil)
+
 (-> conversation--delete-image-attachments (list) null)
 (defun conversation--delete-image-attachments (attachments)
   "Discard still-unpublished ATTACHMENTS, including failed append preparation."
@@ -2124,10 +2152,13 @@ transcript show automatic INPUT as a short notice."
     (error 'configuration-error
            :message "A user submission requires text or an image."))
   (let* ((content (user-message-input-text input))
+         (records (user-message-input-prepared-image-records input))
          (attachments
-           (conversation--prepare-images
-            conversation
-            (user-message-input-image-pathnames input)))
+           (if records
+               (conversation-prepared-image-attachments conversation records)
+               (conversation--prepare-images
+                conversation
+                (user-message-input-image-pathnames input))))
          (item    (user-message-item content attachments)))
     (with-recursive-lock-held ((conversation-append-lock conversation))
       (let* ((initial-title

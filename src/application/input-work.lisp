@@ -80,6 +80,8 @@
   (make-instance 'command-message-input
                  :text            (copy-seq (user-message-input-text input))
                  :image-pathnames (copy-list (user-message-input-image-pathnames input))
+                 :prepared-image-records
+                 (copy-tree (user-message-input-prepared-image-records input))
                  :submission      (input-work--copy-native-value (user-message-input-submission input))
                  :invocation      (command-message-input--copy-invocation invocation)))
 
@@ -294,6 +296,8 @@
            :image-pathnames
            (mapcar #'namestring
                     (user-message-input-image-pathnames input))
+           :prepared-images
+           (copy-tree (user-message-input-prepared-image-records input))
            :submission (copy-tree (user-message-input-submission input))))))
 
 (-> input-value-from-form
@@ -310,17 +314,21 @@
           (eq (first form) ':user-message-input)
           (= (or (getf (rest form) :version) 0) 1))
      (let ((text        (getf (rest form) :text))
-           (image-names (getf (rest form) :image-pathnames)))
+           (image-names (getf (rest form) :image-pathnames))
+           (prepared    (getf (rest form) :prepared-images)))
        (when (and (stringp text)
                   (listp image-names)
-                  (every #'stringp image-names))
+                  (every #'stringp image-names)
+                  (listp prepared)
+                  (every #'image-attachment-record-p prepared))
          (handler-case
              (let ((image-pathnames (mapcar #'pathname image-names)))
                (when (every #'uiop:absolute-pathname-p image-pathnames)
                  (user-message-input-create
-                  :text             (copy-seq text)
-                   :image-pathnames image-pathnames
-                   :submission      (getf (rest form) :submission))))
+                  :text                    (copy-seq text)
+                   :image-pathnames        image-pathnames
+                   :prepared-image-records (copy-tree prepared)
+                   :submission             (getf (rest form) :submission))))
            (error ()
              nil)))))
     (t

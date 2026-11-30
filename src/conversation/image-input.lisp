@@ -11,6 +11,9 @@
 (defgeneric user-message-input-submission (input)
   (:documentation "Return portable submission provenance for user INPUT, or NIL."))
 
+(defgeneric user-message-input-prepared-image-records (input)
+  (:documentation "Return durable descriptors of server-prepared images, or NIL."))
+
 (defmethod user-message-input-submission ((input string))
   "Plain string INPUT has no submission provenance."
   (declare (ignore input))
@@ -33,7 +36,13 @@
     :initform      nil
     :reader        user-message-input-submission
     :type          list
-    :documentation "Portable submission identifier, client identity, and source."))
+    :documentation "Portable submission identifier, client identity, and source.")
+   (prepared-image-records
+    :initarg       :prepared-image-records
+    :initform      nil
+    :reader        user-message-input-prepared-image-records
+    :type          list
+    :documentation "Descriptors of images already prepared in server-owned storage."))
   (:documentation "One user submission containing text and local image attachments."))
 
 (defmethod user-message-input-text ((input string))
@@ -42,6 +51,10 @@
 
 (defmethod user-message-input-image-pathnames ((input string))
   "Plain string INPUT carries no image attachments."
+  (declare (ignore input)))
+
+(defmethod user-message-input-prepared-image-records ((input string))
+  "Plain string INPUT carries no prepared image descriptors."
   (declare (ignore input)))
 
 (deftype user-message-submission-source ()
@@ -73,10 +86,15 @@ spelling is read until 0.69.0."
        (not (null (user-message-submission-source submission)))))
 
 (-> user-message-input-create
-    (&key (:text string) (:image-pathnames list) (:submission list))
+    (&key (:text string) (:image-pathnames list)
+          (:prepared-image-records list) (:submission list))
     user-message-input)
-(defun user-message-input-create (&key (text "") image-pathnames submission)
-  "Create validated user input with optional portable SUBMISSION provenance."
+(defun user-message-input-create
+    (&key (text "") image-pathnames prepared-image-records submission)
+  "Create validated user input with optional portable SUBMISSION provenance.
+
+PREPARED-IMAGE-RECORDS name images already copied into server-owned storage;
+the source pathnames remain for display and for pipelines that rebuild them."
   (unless (or (non-empty-string-p text) image-pathnames)
     (error 'configuration-error
            :message "A user submission requires text or an image."))
@@ -86,15 +104,19 @@ spelling is read until 0.69.0."
   (unless (every #'uiop:absolute-pathname-p image-pathnames)
     (error 'configuration-error
            :message "Every attached image pathname must be absolute."))
+  (unless (every #'image-attachment-record-p prepared-image-records)
+    (error 'configuration-error
+           :message "Every prepared image descriptor must be complete."))
   (when (and submission (not (user-message-submission-p submission)))
     (error 'configuration-error :message "Invalid user submission provenance."))
   (make-instance 'user-message-input
-                 :text            text
-                 :image-pathnames (copy-list image-pathnames)
-                 :submission      (and submission
-                                       (list :id     (getf submission :id)
-                                             :client (getf submission :client)
-                                             :source (user-message-submission-source submission)))))
+                 :text                   text
+                 :image-pathnames        (copy-list image-pathnames)
+                 :prepared-image-records (copy-tree prepared-image-records)
+                 :submission             (and submission
+                                              (list :id     (getf submission :id)
+                                                    :client (getf submission :client)
+                                                    :source (user-message-submission-source submission)))))
 
 (defgeneric user-message-input-copy (input)
   (:documentation "Return a detached copy of user INPUT."))
@@ -104,11 +126,13 @@ spelling is read until 0.69.0."
   (copy-seq input))
 
 (defmethod user-message-input-copy ((input user-message-input))
-  "Return a submission with copies of INPUT's text and image pathname list."
+  "Return a submission with copies of INPUT's text, paths and prepared images."
   (make-instance 'user-message-input
                  :text       (copy-seq (user-message-input-text input))
                  :image-pathnames
                  (copy-list (user-message-input-image-pathnames input))
+                 :prepared-image-records
+                 (copy-tree (user-message-input-prepared-image-records input))
                  :submission (copy-tree (user-message-input-submission input))))
 
 
@@ -329,6 +353,27 @@ JPEG, or WebP image is copied, anything else becomes a resized PNG."
          (member (pathname-directory pathname) '(nil (:relative)) :test #'equal)
          (null (pathname-device pathname)))))
 
+(-> image-attachment-record-p (t) boolean)
+(defun image-attachment-record-p (record)
+  "Return true when RECORD is a complete portable attachment descriptor."
+  (and (listp record)
+       (let ((identifier (getf record :id))
+             (artifact   (getf record :artifact))
+             (source     (getf record :source))
+             (mime       (getf record :mime))
+             (detail     (getf record :detail))
+             (width      (getf record :width))
+             (height     (getf record :height)))
+         (and (non-empty-string-p identifier)
+              (non-empty-string-p artifact)
+              (image-input--artifact-name-p artifact identifier)
+              (non-empty-string-p source)
+              (member mime '("image/png" "image/jpeg" "image/webp")
+                      :test #'string=)
+              (string= (or detail "") "high")
+              (typep width '(integer 1))
+              (typep height '(integer 1))))))
+
 (-> image-attachment-from-record (list pathname) image-attachment)
 (defun image-attachment-from-record (record artifact-root)
   "Validate durable attachment RECORD beneath ARTIFACT-ROOT."
@@ -336,18 +381,9 @@ JPEG, or WebP image is copied, anything else becomes a resized PNG."
          (artifact   (getf record :artifact))
          (source     (getf record :source))
          (mime       (getf record :mime))
-         (detail     (getf record :detail))
          (width      (getf record :width))
          (height     (getf record :height)))
-    (unless (and (non-empty-string-p identifier)
-                 (non-empty-string-p artifact)
-                 (image-input--artifact-name-p artifact identifier)
-                 (non-empty-string-p source)
-                 (member mime '("image/png" "image/jpeg" "image/webp")
-                         :test #'string=)
-                 (string= (or detail "") "high")
-                 (typep width '(integer 1))
-                 (typep height '(integer 1)))
+    (unless (image-attachment-record-p record)
       (image-input--error
        artifact-root
        :stage   ':loading

@@ -378,10 +378,11 @@ be applied."))
     (declare (ignore code))
     nil))
 
-(defgeneric platform-open-new-file (platform pathname)
+(defgeneric platform-open-new-file (platform pathname &key mode)
   (:documentation
    "Exclusively create PATHNAME for octet output, preserving native failure codes.
-The caller owns the returned stream. Signal PLATFORM-ERROR on creation failure."))
+MODE is the POSIX creation mode, defaulting to 0666. The caller owns the returned
+stream. Signal PLATFORM-ERROR on creation failure."))
 
 (defgeneric platform-ensure-directories-exist (platform pathname)
   (:documentation "Create PATHNAME's absent parent directories, preserving native failure codes."))

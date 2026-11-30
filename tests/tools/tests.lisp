@@ -1093,6 +1093,69 @@
   (tool-test--grok-web-run)
   nil)
 
+(-> test-screen-capture-tool-image () null)
+(defun test-screen-capture-tool-image ()
+  "Test that screen.capture returns one prepared image and treats cancellation as an ordinary result."
+  (let* ((configuration (test-configuration))
+         (root          (test-configuration-root configuration)))
+    (unwind-protect
+         (let* ((conversation  (conversation-create configuration
+                                                    :identifier "screen-capture-tool"))
+                (source        (test-conversation--write-tiny-png
+                                (merge-pathnames "screen-capture.png" root)))
+                (artifact-root (conversation-image-artifact-root conversation))
+                (attachment    (image-input-prepare source artifact-root))
+                (capture-p     t)
+                (observations  0)
+                (roots         nil)
+                (observer
+                  (callback-agent-observer-create
+                   :capture-screen-callback
+                   (lambda (root &key cancelled-p)
+                     (declare (ignore cancelled-p))
+                     (incf observations)
+                     (push root roots)
+                     (and capture-p attachment))))
+                (registry      (make-default-tool-registry
+                                :configuration configuration))
+                (context       (make-instance 'tool-context
+                                              :configuration configuration
+                                              :worker        nil
+                                              :conversation  conversation
+                                              :observer      observer))
+                (call          (json-object "namespace" "screen"
+                                            "name" "capture"
+                                            "arguments" "{}")))
+           (test-assert (tool-registry-find registry "screen" "capture")
+                        "the headless registry advertises screen.capture")
+           (let* ((result (tool-registry-execute-call registry call context))
+                  (blocks (tool-result-content-blocks result))
+                  (images (remove-if-not (lambda (block)
+                                           (typep block 'image-attachment))
+                                         blocks)))
+             (test-assert (and (tool-result-success-p result)
+                               (= observations 1)
+                               (equal (first roots) artifact-root))
+                          "screen.capture calls its observer once with the context artifact root")
+             (test-assert (and (= (length (tool-result-image-attachments result)) 1)
+                               (= (length images) 1)
+                               (eq (first images) attachment))
+                          "screen.capture returns one prepared provider-ready image block")
+             (test-assert (string= (tool-result-content result)
+                                   "Captured one screen image.")
+                          "screen.capture reports its ordinary success summary"))
+           (setf capture-p nil)
+           (let ((result (tool-registry-execute-call registry call context)))
+             (test-assert
+              (and (tool-result-success-p result)
+                   (string= (tool-result-content result)
+                            "Screen capture cancelled; no image was captured.")
+                   (null (tool-result-image-attachments result))
+                   (= observations 2))
+              "cancellation succeeds without an image, retry, or observer call")))
+      (platform-delete-directory-tree *platform* root :validate t :if-does-not-exist ':ignore)))
+  nil)
+
 (-> test-workspace-tool-outside-paths () null)
 (defun test-workspace-tool-outside-paths ()
   "Test tool paths outside the workspace and source roots follow full-access approval."

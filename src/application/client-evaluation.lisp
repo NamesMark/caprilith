@@ -97,21 +97,60 @@ The terminal client its user is at comes first, then the client attached last."
                      (append (and controller (list controller))
                              (application-clients application))))))
 
+(-> application-desktop-mutation-attachments (application) list)
+(defun application-desktop-mutation-attachments (application)
+  "Return the open attachments that evaluate Lisp and support desktop mutation."
+  (remove-if-not (lambda (attachment)
+                   (and (attachment-evaluates-p attachment)
+                        (attachment-desktop-mutation-p attachment)
+                        (not (image-daemon:attachment-closed-p attachment))))
+                 (mapcar #'channel-client-attachment
+                         (application-clients application))))
+
+(-> application--evaluation-attachment (application (member :client :desktop)) t)
+(defun application--evaluation-attachment (application target)
+  "Return the attachment TARGET selects, signalling when it selects none or too many.
+
+The client target keeps its generic order. The desktop target selects exactly
+one attachment advertising both evaluation and desktop mutation; it never
+falls back to a controlling terminal or a generic evaluating client."
+  (case target
+    (:client
+     (or (application-evaluating-attachment application)
+         (client-evaluation--fail
+          ':no-client
+          "No attached client evaluates Lisp. Use target server.")))
+    (:desktop
+     (let ((attachments (application-desktop-mutation-attachments application)))
+       (cond
+         ((null attachments)
+          (client-evaluation--fail
+           ':no-client
+           "No attached desktop evaluates Lisp and supports desktop mutation. Use target server or client."))
+         ((rest attachments)
+          (client-evaluation--fail
+           ':ambiguous-client
+           "More than one attached desktop evaluates Lisp and supports desktop mutation."))
+         (t
+          (first attachments)))))))
+
 (-> application-evaluate-on-client
     (application list &key (:restart-name (option string))
-                 (:restart-value-source (option string)))
+                 (:restart-value-source (option string))
+                 (:target (member :client :desktop)))
     (values string list))
-(defun application-evaluate-on-client (application sources &key restart-name restart-value-source)
-  "Evaluate SOURCES in the image of APPLICATION's evaluating client and return the rendered result.
+(defun application-evaluate-on-client
+    (application sources &key restart-name restart-value-source (target :client))
+  "Evaluate SOURCES in the image of the client TARGET selects and return the rendered result.
 
-Signal CLIENT-EVALUATION-ERROR when no attached client evaluates Lisp, when
-the forms fail there, and when the client leaves, the turn is cancelled, or
-*CLIENT-EVALUATION-SECONDS* pass without an answer."
+TARGET is :CLIENT, the existing generic routed client, or :DESKTOP, exactly one
+attachment advertising both Lisp evaluation and durable desktop mutation.
+Signal CLIENT-EVALUATION-ERROR when the target selects no client, when a
+desktop target is ambiguous, when the forms fail there, and when the client
+leaves, the turn is cancelled, or *CLIENT-EVALUATION-SECONDS* pass without an
+answer."
   (let* ((hub        (application-client-hub application))
-         (attachment (or (application-evaluating-attachment application)
-                         (client-evaluation--fail
-                          ':no-client
-                          "No attached client evaluates Lisp. Use target server.")))
+         (attachment (application--evaluation-attachment application target))
          (evaluation (make-instance 'client-evaluation :attachment attachment)))
     (with-lock-held ((client-hub-lock hub))
       (when (find attachment (client-hub-evaluations hub)

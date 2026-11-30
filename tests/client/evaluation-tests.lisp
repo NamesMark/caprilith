@@ -9,6 +9,76 @@
     (client-evaluation-error (condition)
       (values (tool-error-code condition) (autolith-error-message condition)))))
 
+(-> client-evaluation-tests--peer
+    (cons &key (:name string) (:evaluates-p boolean)
+          (:desktop-mutation-p boolean) (:answer string) (:received (option function)))
+    list)
+(defun client-evaluation-tests--peer
+    (record &key (name "peer") evaluates-p desktop-mutation-p (answer "peer answer") received)
+  "Attach a raw structured client to RECORD that answers evaluations with ANSWER.
+
+Return its socket, stream, reader thread and stop flag as a list. RECEIVED,
+when supplied, sees each evaluation request before the answer."
+  (multiple-value-bind (socket stream)
+      (daemon-connect (world-terminal--record-port (rest record)))
+    (handler-case
+        (progn
+          (daemon-write-packet
+           stream
+           (list :world-terminal-request
+                 :version   *daemon-protocol-version*
+                 :token     (world-terminal--record-token (rest record))
+                 :operation ':client
+                 :arguments (list :name               name
+                                  :approves-p         t
+                                  :evaluates-p        evaluates-p
+                                  :desktop-mutation-p desktop-mutation-p)))
+          (unless (eq (first (daemon-read-response stream ':client)) ':attached)
+            (error "The raw evaluation peer was not attached."))
+          (let ((stopped (list nil)))
+            (list
+             socket stream
+             (make-thread
+              (lambda ()
+                (handler-case
+                    (loop until (first stopped)
+                          do (if (listen stream)
+                                 (let ((packet (daemon-read-packet stream)))
+                                   (unless packet
+                                     (return))
+                                   (when (eq (first packet) ':evaluation)
+                                     (when received (funcall received packet))
+                                     (daemon-write-packet
+                                      stream
+                                      (list :evaluated
+                                            :id          (getf (rest packet) :id)
+                                            :evaluation  (getf (rest packet) :id)
+                                            :succeeded-p t
+                                            :text        answer))))
+                                 (sleep 0.01)))
+                  (error () nil)))
+              :name (format nil "Raw evaluation peer ~A" name))
+             stopped)))
+      (error (condition)
+        (ignore-errors (sb-bsd-sockets:socket-close socket))
+        (error condition)))))
+
+(-> client-evaluation-tests--evaluate (t list &rest t) (values t list))
+(defun client-evaluation-tests--evaluate (application sources &rest options)
+  "Call APPLICATION-EVALUATE-ON-CLIENT with the runtime OPTIONS plist."
+  (apply #'application-evaluate-on-client application sources options))
+
+(-> client-evaluation-tests--close-peer (list) null)
+(defun client-evaluation-tests--close-peer (peer)
+  "Stop PEER's reader, close its socket and join its reader thread."
+  (destructuring-bind (socket stream thread stopped) peer
+    (declare (ignore stream))
+    (setf (first stopped) t)
+    (ignore-errors (sb-bsd-sockets:socket-shutdown socket :direction ':io))
+    (ignore-errors (sb-bsd-sockets:socket-close socket))
+    (when thread (join-thread thread)))
+  nil)
+
 (-> test-client-evaluation-request () null)
 (defun test-client-evaluation-request ()
   "Test a client turns an evaluation request into its answer, for forms that run and forms that fail."
@@ -388,6 +458,135 @@ from the client")))
                             (search "No attached client evaluates Lisp"
                                     (tool-result-content result)))
                        "without a presenting observer there is no client to ask")))))
+  nil)
+
+(-> test-self-eval-desktop-target-strict-routing () null)
+(defun test-self-eval-desktop-target-strict-routing ()
+  "Test target desktop selects one attachment with both capabilities and never a fallback.
+
+A controlling terminal, a generic evaluating client and a desktop advertising
+evaluation and desktop mutation are attached. The desktop alone receives the
+form and its restart arguments, no active-image evaluation is journaled, and
+existing target client still selects the controlling terminal."
+  (client-protocol-tests--call
+   (lambda (application record)
+     (let* ((configuration (application-configuration application))
+            (registry      (make-default-tool-registry))
+            (observer      (callback-agent-observer-create
+                            :client-evaluation-callback
+                            (lambda (sources &key restart-name restart-value-source target)
+                              (client-evaluation-tests--evaluate
+                               application sources
+                               :restart-name         restart-name
+                               :restart-value-source restart-value-source
+                               :target               (or target :client)))))
+            (context       (make-instance 'tool-context
+                                          :configuration configuration
+                                          :worker        nil
+                                          :conversation  (conversation-create
+                                                          configuration
+                                                          :identifier "desktop-routing")
+                                          :registry      registry
+                                          :observer      observer))
+            (terminal      (test-world-terminal--present record :evaluates-p t))
+            (generic       (world-terminal-client-connect
+                            record :name "generic-evaluator" :evaluates-p t))
+            (received      nil)
+            (desktop       nil)
+            (mutation-only nil))
+       (unwind-protect
+            (progn
+              (setf desktop
+                    (client-evaluation-tests--peer
+                     record
+                     :name               "desktop"
+                     :evaluates-p        t
+                     :desktop-mutation-p t
+                     :answer             "from the desktop"
+                     :received           (lambda (packet) (push packet received))))
+              (labels ((run (&rest arguments)
+                         "Execute self.eval with ARGUMENTS in CONTEXT."
+                         (tool-registry-execute-call
+                          registry
+                          (json-object "namespace" "self" "name" "eval"
+                                       "arguments" (json-encode
+                                                    (apply #'json-object arguments)))
+                          context))
+
+                       (desktop-code ()
+                         "Return the failure code when target desktop cannot route."
+                         (nth-value
+                          0
+                          (client-evaluation-tests--failure
+                           (lambda ()
+                             (client-evaluation-tests--evaluate
+                              application '("(+ 1 2)") :target :desktop)))))
+
+                       (journal-count ()
+                         "Return how many mutation journal records the world holds."
+                         (length (mutation-journal-read-records configuration))))
+                (test-assert (equal "terminal"
+                                    (channel-client-name
+                                     (application-controlling-client application)))
+                             "the presenting terminal stays the controlling client")
+                (let ((before (journal-count))
+                      (result (run "forms" (vector "(+ 1 2)") "target" "desktop"
+                                   "restart" "CONTINUE"
+                                   "restart-value" "(+ 1 1)")))
+                  (test-assert (and (tool-result-success-p result)
+                                    (search "from the desktop" (tool-result-content result)))
+                               "target desktop answers from the desktop attachment")
+                  (test-assert (= 1 (length received))
+                               "exactly one evaluation reached the desktop")
+                  (let ((request (first received)))
+                    (test-assert (and (equal "CONTINUE" (getf (rest request) :restart))
+                                      (equal "(+ 1 1)" (getf (rest request) :restart-value)))
+                                 "target desktop forwards the restart choices"))
+                  (test-assert (= before (journal-count))
+                               "desktop evaluation writes no active-image journal record"))
+                (let ((before (length received)))
+                  (test-assert (search "3" (application-evaluate-on-client application '("(+ 1 2)")))
+                               "target client still evaluates in the attached client")
+                  (test-assert (= before (length received))
+                               "target client does not reach the desktop"))
+                (test-assert
+                 (eq (application-evaluating-attachment application)
+                     (channel-client-attachment
+                      (application-controlling-client application)))
+                 "target client keeps the controlling terminal first")
+                (client-evaluation-tests--close-peer desktop)
+                (setf desktop nil)
+                (test-assert (task-tests--wait-until
+                              (lambda () (= 2 (length (application-clients application))))
+                              10)
+                             "the desktop leaves before the fallback checks")
+                (test-assert (eq (desktop-code) ':no-client)
+                             "evaluation-only attachments are not a desktop substitute")
+                (setf mutation-only
+                      (client-evaluation-tests--peer
+                       record
+                       :name               "mutation-only"
+                       :evaluates-p        nil
+                       :desktop-mutation-p t))
+                (test-assert (eq (desktop-code) ':no-client)
+                             "desktop-mutation-only attachments are insufficient")
+                (let ((first-peer  (client-evaluation-tests--peer
+                                    record :name "desktop-one"
+                                           :evaluates-p t :desktop-mutation-p t))
+                      (second-peer (client-evaluation-tests--peer
+                                    record :name "desktop-two"
+                                           :evaluates-p t :desktop-mutation-p t)))
+                    (unwind-protect
+                         (test-assert (eq (desktop-code) ':ambiguous-client)
+                                      "two eligible desktops are an explicit ambiguity")
+                      (client-evaluation-tests--close-peer second-peer)
+                      (client-evaluation-tests--close-peer first-peer)))))
+            (when desktop
+              (client-evaluation-tests--close-peer desktop))
+            (when mutation-only
+              (client-evaluation-tests--close-peer mutation-only))
+            (world-terminal-client-close generic)
+            (world-terminal-client-close terminal)))))
   nil)
 
 (-> client-evaluation-tests--abandoned-owner () list)

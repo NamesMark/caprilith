@@ -72,11 +72,27 @@ Each side reads only the fields it knows, so a peer of another version may add s
   (declare (ignore attachment))
   nil)
 
+(defgeneric attachment-desktop-mutation-p (attachment)
+  (:documentation "Return true when ATTACHMENT's client supports durable desktop mutation."))
+
+(defmethod attachment-desktop-mutation-p ((attachment image-daemon:attachment))
+  "Answer that a client mutates no desktop unless it said so when it attached."
+  (declare (ignore attachment))
+  nil)
+
 (defgeneric attachment-cancels-evaluation-p (attachment)
   (:documentation "Return true when ATTACHMENT explicitly supports best-effort evaluation cancellation."))
 
 (defmethod attachment-cancels-evaluation-p ((attachment image-daemon:attachment))
   "Preserve old peers by sending cancellation only to attachments that advertise it."
+  (declare (ignore attachment))
+  nil)
+
+(defgeneric attachment-captures-p (attachment)
+  (:documentation "Return true when ATTACHMENT's client supports one-shot screen capture."))
+
+(defmethod attachment-captures-p ((attachment image-daemon:attachment))
+  "Answer that a client captures nothing unless it said so when it attached."
   (declare (ignore attachment))
   nil)
 

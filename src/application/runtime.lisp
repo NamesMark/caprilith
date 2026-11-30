@@ -4362,10 +4362,15 @@ clients as :TEXT, :REASONING and :STATUS events."
        (lambda (tool arguments)
          (application-authorize-tool application tool arguments))
        :client-evaluation-callback
-       (lambda (sources &key restart-name restart-value-source)
+       (lambda (sources &key restart-name restart-value-source target)
          (application-evaluate-on-client application sources
                                          :restart-name         restart-name
-                                         :restart-value-source restart-value-source))))))
+                                         :restart-value-source restart-value-source
+                                         :target               (or target ':client)))
+       :capture-screen-callback
+       (lambda (artifact-root &key cancelled-p)
+         (application-capture-screen application artifact-root
+                                     :cancelled-p cancelled-p))))))
 
 ;;; Tool calls made on the application's behalf
 

@@ -308,6 +308,19 @@
          (world-terminal-client-close replacement)))))
   nil)
 
+(-> test-client-subscription-unexpected-close-default () null)
+(defun test-client-subscription-unexpected-close-default ()
+  "An ordinary client still closes terminally when its channel ends unexpectedly."
+  (let ((client (make-instance 'client-subscription-test-client :identifier "unexpected-close")))
+    (channel-subscription-event client '(:closed))
+    (test-assert (channel-subscription-closed-p client)
+                 "an expected client closes after an unexpected transport closure")
+    (test-assert (null (channel-subscription-reconnect-thread client))
+                 "an ordinary client starts no reconnect worker")
+    (test-assert (null (channel-subscription-reconnect-failure client))
+                 "an ordinary unexpected closure reports no reconnect diagnostic"))
+  nil)
+
 (-> test-client-subscription-replay-refusal-wakes-waiter () null)
 (defun test-client-subscription-replay-refusal-wakes-waiter ()
   "A replay-cursor refusal ends reconnect and wakes a request still awaiting its own completion."
@@ -358,4 +371,103 @@
                  "an explicit replay refusal is terminal, diagnostic and never retried")))
            (channel-subscription-close client)
            (join-thread thread))))))
+  nil)
+
+(defclass client-subscription-test-capture-client (client-subscription-test-client)
+  ((capture-argument-count
+    :initform      0
+    :accessor      client-subscription-test-capture-argument-count
+    :documentation "How many attachments computed their capture root."))
+  (:documentation "A subscription whose capture root is recomputed per attachment."))
+
+(defmethod channel-subscription-arguments ((client client-subscription-test-capture-client))
+  "State a fresh capture root for every attachment."
+  (incf (client-subscription-test-capture-argument-count client))
+  (list :captures-p   t
+        :capture-root (format nil "/captures/~D/"
+                              (client-subscription-test-capture-argument-count client))))
+
+(-> test-client-subscription-capture-root-recomputed () null)
+(defun test-client-subscription-capture-root-recomputed ()
+  "A reconnect computes the attachment's capture root anew rather than reusing the previous one."
+  (let* ((client    (make-instance 'client-subscription-test-capture-client
+                                   :identifier "capture"))
+         (previous  (make-instance 'world-terminal-client-connection
+                                   :entry    nil
+                                   :socket   nil
+                                   :stream   (make-string-output-stream)
+                                   :attached '(:attached)))
+         (entry     (list :session-id "capture"))
+         (arguments nil))
+    (test-call-with-function-replacements
+     (list
+      (list 'world-terminal--wait-for-checkpoint-entry
+            (lambda (&rest ignored)
+              (declare (ignore ignored))
+              entry))
+      (list 'world-terminal-client-connect
+            (lambda (&rest ignored)
+              (push (getf (rest ignored) :arguments) arguments)
+              previous)))
+     (lambda ()
+       (channel-subscription--connect-replacement client previous
+                                                 :identifier "checkpoint"
+                                                 :sequence   0)
+       (channel-subscription--connect-replacement client previous
+                                                 :identifier "checkpoint"
+                                                 :sequence   0)))
+    (test-assert (equal '("/captures/1/" "/captures/2/")
+                        (mapcar (lambda (fields) (getf fields :capture-root))
+                                (reverse arguments)))
+                 "each reconnect states the capture root it computed for that attachment")
+    (test-assert (and (= 2 (client-subscription-test-capture-argument-count client))
+                      (every (lambda (fields) (eq t (getf fields :captures-p)))
+                             arguments))
+                 "capture support is advertised on every attachment")
+    (test-assert (null (channel-subscription-arguments
+                        (make-instance 'client-subscription-test-client :identifier "old")))
+                 "an old subscription states nothing about capture"))
+  nil)
+
+(-> test-client-subscription-submit-images () null)
+(defun test-client-subscription-submit-images ()
+  "Omitted image paths keep the old submit packet; supplied paths travel detached."
+  (let* ((client   (make-instance 'client-subscription-test-client :identifier "images"))
+         (images   (list "/tmp/one.png" "/tmp/two.png"))
+         (captured nil))
+    (setf (client-subscription-test-call-function client)
+          (lambda (command arguments)
+            (setf captured (list* command arguments))
+            '(:accepted t)))
+    (let ((identifier
+            (channel-subscription-submit client "hello" :image-pathnames images
+                                                :source ':steering :steer-p t
+                                                :submission-id           "submission-images")))
+      (declare (ignore identifier))
+      (test-assert (eq ':submit (first captured))
+                   "the submit command is unchanged")
+      (test-assert (equal images (getf (rest captured) :images))
+                   "supplied image paths reach the packet")
+      (test-assert (not (eq images (getf (rest captured) :images)))
+                   "the packet carries a detached image path list")
+      (test-assert (equal "submission-images"
+                          (getf (getf (rest captured) :submission) :id))
+                   "the submission identifier is unchanged")
+      (test-assert (eq ':steering
+                       (getf (getf (rest captured) :submission) :source))
+                   "the submission source is unchanged")
+      (test-assert (eq t (getf (rest captured) :steer-p))
+                   "the steering flag is unchanged"))
+    (setf captured nil)
+    (channel-subscription-submit client "plain" :submission-id "submission-plain")
+    (test-assert (null (member ':images (rest captured)))
+                 "omitted image paths add no packet key")
+    (test-assert (equal (list ':submit
+                              ':text        "plain"
+                              ':steer-p     nil
+                              ':submission  (list :id     "submission-plain"
+                                                  :client (channel-subscription-client-identifier client)
+                                                  :source ':prompt))
+                        captured)
+                 "an ordinary submit keeps the exact old packet shape"))
   nil)

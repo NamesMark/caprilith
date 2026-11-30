@@ -474,14 +474,40 @@ reader keeps running."
         (application-input-controller-steering-in-flight-items controller)
         (application-input-controller-pending-apply-items controller)))
 
-(-> application-input-controller--clear-queues-locked (application-input-controller) list)
-(defun application-input-controller--clear-queues-locked (controller)
+(-> application-input-controller--delete-prepared-images
+    (application-input-controller t)
+    null)
+(defun application-input-controller--delete-prepared-images (controller input)
+  "Delete server-prepared images when INPUT will never reach the conversation."
+  (when (typep input 'user-message-input)
+    (let* ((application (application-input-controller-application controller))
+           (records     (user-message-input-prepared-image-records input)))
+      (when (and records
+                 (slot-boundp application 'conversation))
+        (let ((conversation (application-conversation application)))
+          (when conversation
+            (conversation-delete-prepared-images conversation records))))))
+  nil)
+
+(-> application-input-controller--clear-queues-locked
+    (application-input-controller &key (:delete-prepared-p boolean))
+    list)
+(defun application-input-controller--clear-queues-locked
+    (controller &key (delete-prepared-p t))
   "Clear CONTROLLER's queues and return removed client jobs.
 
-The caller holds the controller lock and cancels returned jobs outside it."
+The caller holds the controller lock and cancels returned jobs outside it.
+DELETE-PREPARED-P is false when an enabled pending publication already owns
+the prepared images needed to restore these inputs after restart."
   (let ((jobs (loop for item in (deque->list (application-input-controller-work-items controller))
                     when (eq (first item) ':client-work)
                       collect (second item))))
+    (when delete-prepared-p
+      (dolist (queue (application-input-controller--queues controller))
+        (dolist (item (deque->list queue))
+          (application-input-controller--delete-prepared-images
+           controller
+           (if (listp item) (second item) item)))))
     (mapc #'deque-clear (application-input-controller--queues controller))
     jobs))
 
@@ -520,7 +546,19 @@ second reports whether shutdown was prepared."
                (application-input-controller--next-publication-generation-locked
                 controller)
                t))
-        (setf cancelled (application-input-controller--clear-queues-locked controller))
+        (let ((preserve-prepared-p (not (null pending-publication))))
+          (unless preserve-prepared-p
+            (when-let ((active-work
+                        (application-input-controller-active-work controller)))
+              (application-input-controller--delete-prepared-images
+               controller (second active-work)))
+            (when-let ((follow-up
+                        (application-input-controller-follow-up-edit-work controller)))
+              (application-input-controller--delete-prepared-images
+               controller follow-up)))
+          (setf cancelled
+                (application-input-controller--clear-queues-locked
+                 controller :delete-prepared-p (not preserve-prepared-p))))
         (setf (application-input-controller-stopping-p controller) t
               (application-deferred-goal-continuation
                (application-input-controller-application controller)) nil
@@ -2135,7 +2173,9 @@ may execute immediately; other Lisp waits for the idle boundary."
       (when (and submission outcome)
         (application-clients-publish
          (application-input-controller-application controller)
-         (list :work-finished :kind ':submission :submission submission :outcome outcome))))))
+         (list :work-finished :kind ':submission :submission submission :outcome outcome)))
+      (when (member outcome '(:failed :cancelled))
+        (application-input-controller--delete-prepared-images controller input)))))
 
 (-> application-input-controller--handle-submission
     (application-input-controller (or string user-message-input)

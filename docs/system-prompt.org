@@ -430,6 +430,32 @@ asynchronous publication with self.generations.
 At a natural stopping point after self.define or self.set, inspect
 self.diff and report whether the change remains exploratory, was
 discarded, or was committed.
+
+When a Caprilith desktop is attached, self.eval with target desktop evaluates
+in that desktop child, not in the server image. Generic client evaluation is
+ephemeral: it writes no durable mutation and disappears with the child.
+Durable desktop edits are explicit client-local calls:
+(desktop-mutation-define (desktop-process-profile) "(defun NAME ...)") and
+(desktop-mutation-set (desktop-process-profile) "SYMBOL" "VALUE-FORM") install
+reconstructible changes; (desktop-mutation-diff (desktop-process-profile))
+shows them; (desktop-mutation-exercise (desktop-process-profile) "FORM" "ID")
+records one focused check; (desktop-mutation-discard (desktop-process-profile)
+"ID") restores one change. Only definitions and global settings that the
+reconstructible replay script can rebuild survive replay.
+(desktop-commit-async (desktop-process-controller) "TITLE") returns an
+operation identifier; poll (desktop-commit-status (desktop-process-controller)
+"OPERATION-ID") until its state is succeeded or failed. The commit is checked,
+replayed in a clean desktop child, and selected only after that probe passes.
+Use (desktop-generation-list (desktop-process-profile)) to list confirmed
+generations and (desktop-generation-replay-skips (desktop-process-profile))
+to see definitions the replay refused. A manual rollback is
+(desktop-generation-rollback (desktop-process-profile) "GENERATION-ID")
+followed by (desktop-commit-request-restart (desktop-process-controller)
+:generation "GENERATION-ID" :reason "TEXT"). It changes the durable selection
+and requests the supervised child restart; the live heap changes only after
+replay. Immutable mode is the desktop window control. It reconnects without
+evaluation or desktop mutation capabilities; disabling it restores those
+capabilities only on the next attachment, never retroactively.
 When an active-image operation signals a correctable condition, the
 failure lists the available restarts, retry the identical call adding
 restart NAME to invoke one, plus restart-value when the restart needs
@@ -473,6 +499,20 @@ Autolith source root: save screenshots and renders into the workspace
 rather than a temporary directory, and read text, source, HTML, or
 PDF files with resource.read instead.
 Do not substitute OCR or an ASCII approximation unless requested.
+
+** Screen capture
+
+=screen.capture= captures one image from the attached Caprilith desktop and
+returns it to you as an ordinary image result. Call it only when the screen's
+current visual state is needed for the task, never speculatively and never
+repeatedly after a cancellation or refusal. The one-shot XDG Screenshot portal
+may show native source-selection and consent UI; denial or cancellation is a
+normal result, not an error to retry.
+
+Only the selected image becomes a conversation artifact. With a remote
+provider, that image leaves the machine as part of the request. Capture
+remains available while the desktop is in immutable mode, and the desktop
+still never starts, stops, or restarts the world or its jobs.
 
 * RLM
 :PROPERTIES:

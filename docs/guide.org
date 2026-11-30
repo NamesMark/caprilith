@@ -86,7 +86,7 @@ Step 1 & 2 above can be resolved with these commands:
 - Ubuntu 26.04: =sudo apt install sbcl cmake pkg-config libssl-dev bubblewrap rustc cargo=
 - Arch: =sudo pacman -S sbcl cmake pkgconf openssl bubblewrap rust=
 
-To install and configure Quicklisp: 
+To install and configure Quicklisp:
 #+BEGIN_SRC sh
 curl --create-dirs -o ~/quicklisp/setup.lisp https://beta.quicklisp.org/quicklisp.lisp
 sbcl --script script/ensure-quicklisp.lisp ~/quicklisp/quicklisp.lisp
@@ -808,6 +808,58 @@ and use the =open= form at the end of a notice to jump to its source. Read a
 child agent transcript at =channel:id/ID=, where =ID= is its execution ID. Child
 channels nest under the parent; =AUTOLITH_TASK_MAX_DEPTH= defaults to three levels
 below a top-level agent.
+
+* Caprilith desktop screen capture
+
+Caprilith has two explicit screen-capture entry points. Both use the same
+desktop capture adapter and produce one selected frame:
+
+- *Capture screen* in the composer attaches one screenshot to the next prompt.
+  The preview can be removed before sending, and image sending is no more
+  automatic than any other draft.
+- The agent can call =screen.capture= during a running turn when it needs the
+  current screen's visual state. The prepared image is returned to the model as
+  an ordinary image result.
+
+There is no timer, watcher, global shortcut, or open screen stream. A capture
+starts only from the button or an explicit =screen.capture= invocation. The
+agent must call =screen.capture= only when screen information is needed, and
+must not call it again after a cancellation or refusal.
+
+** Portal consent and cancellation
+
+The desktop invokes =org.freedesktop.portal.Screenshot= on the session bus. The
+portal may show native source-selection and consent UI; that consent is separate
+from Autolith approvals and remains visible to the person. Denial, cancellation,
+or an unavailable portal produces no image and is an ordinary result. Do not
+retry a cancelled capture in a loop.
+
+** Privacy and remote providers
+
+Only the selected image can become a conversation artifact and provider input.
+Capture contents are never written to application logs, mutation journals, or
+test snapshots. Server-requested capture directories have a bounded lifetime:
+they are deleted after a successful reply or failure, on disconnect, and on
+desktop startup. A composer-local capture lives until the message is admitted,
+the person removes it, or the window closes; it survives an unexpected
+reconnect or channel switch, and an image whose submission outcome is unknown
+is retained rather than retried. The desktop writes only beneath its private
+capture root and the world accepts only the exact =screen.png= requested for
+that capture.
+
+When the configured provider is remote, the selected image leaves the machine
+as part of the provider request. The same disclosure applies to images attached
+with the composer.
+
+** Immutable and disconnected desktops
+
+Capture remains available while desktop immutable mode is enabled, because it
+does not evaluate or mutate Lisp. The desktop never starts, stops, or restarts
+the world or its jobs. An unsubmitted composer capture survives an unexpected
+reconnect or channel switch, while the world reclaims pending agent captures.
+A capture whose submission outcome is unknown is retained, not retried, until
+removal or window close. Closing the window releases both the attachment and
+any unsubmitted local capture.
 
 * Configure Autolith
 
@@ -1734,6 +1786,58 @@ image. Set =target= to =client= to evaluate in the controlling terminal or, if
 there is no eligible terminal, the most recently attached eligible structured
 client. The client must advertise Lisp evaluation. Client evaluations are not
 journaled and do not survive the client process.
+
+With a Caprilith desktop attached, =target= =desktop= evaluates in that desktop
+child instead. Generic desktop evaluation is ephemeral in the same way: it
+writes no durable mutation and disappears with the child. Durable desktop
+changes use the child's process profile and controller explicitly:
+
+#+BEGIN_SRC lisp
+(desktop-mutation-define (desktop-process-profile)
+  "(defun MY-DESKTOP-BEHAVIOR () ...)")
+(desktop-mutation-set (desktop-process-profile) "MY-SETTING" ":new-value")
+(desktop-mutation-diff (desktop-process-profile))
+(desktop-mutation-exercise (desktop-process-profile)
+  "(assert (eq (my-desktop-behavior) :expected))" "MUTATION-ID")
+(desktop-mutation-discard (desktop-process-profile) "MUTATION-ID")
+#+END_SRC
+
+Only complete definitions and global settings that the reconstructible replay
+script can rebuild survive a desktop replay. A commit is asynchronous and
+clean-probed:
+
+#+BEGIN_SRC lisp
+(desktop-commit-async (desktop-process-controller) "Short commit title")
+(desktop-commit-status (desktop-process-controller) "OPERATION-ID")
+(desktop-generation-list (desktop-process-profile))
+(desktop-generation-replay-skips (desktop-process-profile))
+#+END_SRC
+
+The status shows pending, running, succeeded, and failed work with its bounded,
+credential-redacted condition and focused-check report. A commit publishes a
+candidate, replays it in a clean desktop child, and selects it only when that
+probe passes. If the probe or any publication stage fails, the previous
+confirmed generation stays selected and effective. Definitions the replay
+refuses remain visible as replay skips rather than silent success.
+
+A manual rollback selects an existing confirmed ancestor and requests the
+supervised child restart:
+
+#+BEGIN_SRC lisp
+(desktop-generation-rollback (desktop-process-profile) "GENERATION-ID")
+(desktop-commit-request-restart (desktop-process-controller)
+  :generation "GENERATION-ID" :reason "Manual rollback")
+#+END_SRC
+
+The durable selection changes first; the live heap changes only when the
+supervisor restarts the child and replay installs the ancestor. A failed
+rollback leaves both the selection and running state unchanged.
+
+The desktop window's immutable control disables desktop mutation. Enabling it
+reconnects the attachment without Lisp evaluation or desktop mutation
+capabilities; disabling it does not retroactively change the current
+attachment, so those capabilities return on the next attachment. The stable
+launcher and supervisor stay outside the mutable persisted definitions.
 
 *Tracked source takes precedence.* On startup, Autolith skips a private
 definition if the tracked definition changed, appeared or disappeared, or if
