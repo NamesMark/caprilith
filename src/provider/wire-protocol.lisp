@@ -144,6 +144,15 @@ Methods must preserve REQUEST, copying any fields they change."))
   (declare (ignore provider credentials))
   request)
 
+(defvar *provider-response-deadline-abort-cleanup-p* nil
+  "Whether TLS response cleanup must abort while a response deadline unwinds.")
+
+(defmethod close :around ((stream cl+ssl::ssl-stream) &key abort)
+  "Skip the flush and SSL_shutdown that can block after a response deadline."
+  (if *provider-response-deadline-abort-cleanup-p*
+      (call-next-method stream :abort t)
+      (call-next-method stream :abort abort)))
+
 (defmethod provider-open-response-stream :around
     ((provider model-provider) (request hash-table) &key credentials conversation)
   "Finalize mission headroom and observe the actual request before transport."
@@ -151,8 +160,17 @@ Methods must preserve REQUEST, copying any fields they change."))
    provider (provider-prepare-stream-request provider request credentials)
    (lambda (final-request)
      (provider-cache-prefix-observe provider final-request)
-     (call-next-method provider final-request :credentials credentials
-                                            :conversation  conversation))))
+     (let ((*provider-response-deadline-abort-cleanup-p* nil))
+       ;; A deadline handler cannot signal into Dexador's inner recovery because
+       ;; SBCL prunes handler clusters. Returning here leaves the original
+       ;; deadline to existing normalization; the cleanup flag makes the TLS
+       ;; close path skip a flush and SSL_shutdown that can block.
+       (handler-bind ((sb-sys:deadline-timeout
+                        (lambda (condition)
+                          (declare (ignore condition))
+                          (setf *provider-response-deadline-abort-cleanup-p* t))))
+         (call-next-method provider final-request :credentials credentials
+                                                :conversation  conversation))))))
 
 (-> provider-shared-items-split (list list) (values list list))
 (defun provider-shared-items-split (items durable-items)

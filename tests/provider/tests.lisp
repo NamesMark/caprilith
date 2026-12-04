@@ -1136,6 +1136,32 @@ a Responses function-call output has."
          :handle        nil
          :syscall       'close))
 
+(defclass test-deadline-close-stream (cl+ssl::ssl-stream)
+  ((abort-close-p
+    :initform      nil
+    :accessor      test-deadline-close-stream-abort-close-p
+    :type          boolean
+    :documentation "Whether transport cleanup closed the stream abortively.")
+   (graceful-close-p
+    :initform      nil
+    :accessor      test-deadline-close-stream-graceful-close-p
+    :type          boolean
+    :documentation "Whether transport cleanup attempted a graceful TLS shutdown."))
+  (:documentation "A TLS stream recording whether transport cleanup was abortive."))
+
+(defmethod close ((stream test-deadline-close-stream) &key abort)
+  "Record ABORT and fail a graceful TLS shutdown as a real socket would."
+  (if abort
+      (setf (test-deadline-close-stream-abort-close-p stream) t)
+      (progn
+        (setf (test-deadline-close-stream-graceful-close-p stream) t)
+        (error 'ssl-error-syscall
+               :queue         nil
+               :printed-queue nil
+               :ret           -1
+               :handle        nil
+               :syscall       'close))))
+
 (define-condition test-provider-tls-error (cl+ssl-error)
   ((detail
     :initarg       :detail
@@ -1569,6 +1595,56 @@ a Responses function-call output has."
               "non-transient TLS setup failures remain typed and terminal")))
       (platform-delete-directory-tree *platform* root :validate t :if-does-not-exist ':ignore)))
   nil)
+
+(-> test-provider-open-deadline-abort () null)
+(defun test-provider-open-deadline-abort ()
+  "Abort the response stream when its transport deadline expires."
+  (with-test-configuration (configuration)
+    (let* ((conversation (conversation-create configuration))
+           (credentials  (provider-tests--credentials configuration))
+           (provider     (provider-create configuration))
+           (record       (make-instance 'test-deadline-close-stream :socket nil))
+           (failure      nil))
+      (setf (cl+ssl::ssl-stream-handle record) t)
+      (handler-case
+          (test-call-with-function-replacements
+           (list
+            (list
+             'dexador:post
+             (lambda (&rest arguments)
+               (declare (ignore arguments))
+               ;; Dexador's recovery shape abort-closes on an error before
+               ;; outer cleanup, which closes any remaining stream gracefully.
+               (let ((stream record))
+                 (unwind-protect
+                      (handler-case
+                          (provider-call-with-response-deadline
+                           0.1 (lambda () (loop (sleep 0.01))))
+                        (error (condition)
+                          (when (open-stream-p stream)
+                            (close stream :abort t)
+                            (setf stream nil))
+                          (error condition)))
+                   (when stream
+                     (close stream)))))))
+           (lambda ()
+             (provider--open-response-stream
+              provider (json-object)
+              :credentials  credentials
+              :conversation conversation)))
+        (provider-transport-error (condition)
+          (setf failure condition)))
+      (test-assert
+       (and (test-deadline-close-stream-abort-close-p record)
+            (not (test-deadline-close-stream-graceful-close-p record)))
+       "an expired response deadline abort-closes the transport stream")
+      (test-assert
+       (and (typep failure 'provider-retryable-error)
+            (uiop:string-prefix-p
+             "The provider response exceeded its deadline"
+             (autolith-error-message failure)))
+       "the original response deadline survives cleanup as a retryable failure"))
+    nil))
 
 (-> provider-tests--credentials (configuration) oauth-credentials)
 (defun provider-tests--credentials (configuration)
