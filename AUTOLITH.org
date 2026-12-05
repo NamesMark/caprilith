@@ -23,6 +23,25 @@ normal startup. The active 0.67.66 heap was not restarted. History, saved
 generations, and the original pointer archived as
 =current-image-commit.retired-17c014d8.sexp= are available for recovery.
 
+** Checked private desktop source edits
+
+- Problem: repeated live desktop edits required hand-reconstructing complete
+  function forms, with reader errors interrupting multi-definition batches.
+- Behavior: =desktop-mutation-rewrite-function= transforms a copied retained
+  lambda source, preserves its calling convention, skips identity edits, and
+  journals a complete replacement through the desktop mutation API. Missing
+  source and calling-convention changes signal structured mutation conditions.
+- Scope and location: the desktop child, private image commit
+  =2d886691-26c6-4295-8279-f359fdb6dc3e=. Its reconstructible replay script also
+  contains the associated unread feedback, activity indicator and focused
+  reading-panel changes.
+- Verification: identity and rejected-signature checks passed without changing
+  the function binding. Unread, paused-reader, acknowledgement and cleanup
+  checks passed, as did live GTK activity checks. The eleven-change generation
+  passed clean-process replay with zero skipped definitions.
+- Removal condition: retire the helper when the desktop mutation API provides
+  an equivalent checked form-rewrite operation.
+
 ** Temporary removal of execution timers
 
 - Problem: an uncaught TIMEOUT during tool completion crashed the world server.
