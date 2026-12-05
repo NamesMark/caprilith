@@ -23,6 +23,30 @@ normal startup. The active 0.67.66 heap was not restarted. History, saved
 generations, and the original pointer archived as
 =current-image-commit.retired-17c014d8.sexp= are available for recovery.
 
+** Stable private desktop form input
+
+- Problem: nested source strings caused reader errors during live edits. A
+  printer stress test also exposed a mutation-journal record written with a
+  hexadecimal array dimension, which blocked subsequent journal reads.
+- Behavior: =desktop-mutation-define-form= and
+  =desktop-mutation-exercise-form= serialize one readable Lisp form and invoke
+  the existing checked APIs with stable I/O bindings and package identity.
+  The source-rewrite helper uses the form API. The desktop journal append
+  adapter also binds standard readable syntax around validation and writing.
+- Scope and location: five definitions in desktop private image commit
+  =b6595f09-86e7-4dff-9b0a-e853f8b980da=. This is private customization, not a
+  tracked runtime source change.
+- Verification: shared-symbol and Unicode round trips, unreadable-object
+  rejection, and real definition/rewrite/exercise/undo checks passed under
+  abbreviated and hexadecimal printer settings. An independent journal
+  round trip passed. One damaged pending record was recovered after retaining
+  an exact private backup and preserving the valid prefix byte-for-byte.
+  Clean-process replay passed with zero skipped definitions and no pending
+  mutations. Harness incident: =u1QaAYd=.
+- Removal condition: retire the form helpers and journal override when the
+  tracked desktop APIs provide equivalent form input and stable persistence
+  bindings.
+
 ** Checked private desktop source edits
 
 - Problem: repeated live desktop edits required hand-reconstructing complete
