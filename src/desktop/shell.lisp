@@ -472,7 +472,7 @@
 (-> desktop-shell-create (&key (:avatar t) (:conversation-view t) (:operations-view t))
     desktop-shell)
 (defun desktop-shell-create (&key avatar conversation-view operations-view)
-  "Compose the companion, chat, and activity surfaces under one page switch."
+  "Compose the companion, capabilities browser, and tabbed activity pages."
   (let* ((widget          (gtk:make-box :orientation gtk:+orientation-vertical+
                                         :spacing     0))
          (header          (gtk:make-box :orientation gtk:+orientation-horizontal+

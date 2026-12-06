@@ -175,7 +175,7 @@
   (let ((subscription
           (desktop-conversation-tests--subscription
            :snapshot '(:messages ((:role :user :text "one")
-                                 (:role :assistant :text "two"))))))
+                                  (:role :assistant :text "two"))))))
     (desktop-conversation-tests--with-view
      subscription
      (lambda (view)
@@ -332,6 +332,26 @@
          (desktop-conversation-tests--check
           (equal "New messages" (desktop-conversation-tests--button-label button))
           "a paused view exposes New messages")
+         (setf (gtk:adjustment-value adjustment) 120.0d0)
+         (desktop-conversation-tests--check
+          (not (desktop-chat-following-p view))
+          "a nonzero upward position pauses following")
+         (desktop-projection-reset
+          projection
+          (list :sequence 3
+                :messages '((:role :user :text "one")
+                            (:role :assistant :text "two")
+                            (:role :user :text "paused"))))
+         (desktop-conversation-view--render view)
+         (desktop-conversation-tests--check
+          (= 120.0d0 (gtk:adjustment-value adjustment))
+          "a nonzero paused render keeps its viewport position")
+         (desktop-conversation-tests--check
+          (gethash view *desktop-chat-unread*)
+          "a nonzero paused render marks unread content")
+         (desktop-conversation-tests--check
+          (equal "New messages" (desktop-conversation-tests--button-label button))
+          "a nonzero paused view exposes New messages")
          (desktop-conversation-view--scroll-history-to-end view :force t)
          (desktop-chat-feedback-update view)
          (desktop-conversation-tests--check
@@ -342,7 +362,7 @@
           "Latest restores the ordinary label")
          (desktop-projection-reset
           projection
-          (list :sequence 3
+          (list :sequence 4
                 :messages '((:role :user :text "one")
                             (:role :assistant :text "two")
                             (:role :assistant :text "three"))))
@@ -406,7 +426,7 @@
                       "Copy reports transient success")
          (test-assert (eql 1 (length delayed))
                       "Copy schedules one feedback reset")
-         (funcall (cdr (first delayed)))
+         (funcall (rest (first delayed)))
          (test-assert (equal "Copy" (desktop-conversation-tests--button-label button))
                       "delayed feedback restores the Copy label")
          (let ((empty-button
@@ -440,13 +460,13 @@
            (funcall scheduled)
            (test-assert (equal "Copy" (desktop-conversation-tests--button-label button))
                         "a failed copy also restores its label"))
-         (let ((feedback nil)
+         (let ((feedback  nil)
                (tolerated t))
            (desktop-chat-copy-message
             button "hello"
-            :write-function (lambda (widget text)
-                              (declare (ignore widget text))
-                              nil)
+            :write-function    (lambda (widget text)
+                                 (declare (ignore widget text))
+                                 nil)
             :schedule-function (lambda (milliseconds function)
                                  (declare (ignore milliseconds))
                                  (setf feedback function)))
@@ -1017,9 +1037,9 @@
                                   :role :assistant :content "world")
                             :sequence 2))
           "a new record applies")
-         (let* ((order            nil)
-                (make-row         (symbol-function 'desktop-chat-message-row))
-                (remove-all       (symbol-function 'gtk:list-box-remove-all)))
+         (let* ((order      nil)
+                (make-row   (symbol-function 'desktop-chat-message-row))
+                (remove-all (symbol-function 'gtk:list-box-remove-all)))
            (test-call-with-function-replacements
             (list
              (list 'desktop-chat-message-row

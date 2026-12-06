@@ -111,7 +111,7 @@
   "Read exactly one portable literal argument list without evaluating code."
   (handler-case
       (let ((*read-eval* nil)
-            (*package* (find-package '#:autolith)))
+            (*package*   (find-package '#:autolith)))
         (with-input-from-string (stream text)
           (let* ((end-of-input (gensym "EOF"))
                  (arguments    (read stream nil end-of-input)))
@@ -236,39 +236,39 @@
 (-> desktop-capabilities-window-create (desktop-conversation-view t) t)
 (defun desktop-capabilities-window-create (view parent)
   "Present the live operation catalogue and literal native invocation controls."
-  (let* ((window            (gtk:make-window))
-         (root              (gtk:make-box :orientation gtk:+orientation-vertical+
-                                          :spacing     12))
-         (toolbar           (gtk:make-box :orientation gtk:+orientation-horizontal+
-                                          :spacing     8))
-         (search            (gtk:make-search-entry))
-         (refresh           (gtk:make-button :label "Refresh"))
-         (console           (gtk:make-button :label "Full console"))
-         (list-box          (gtk:make-list-box))
-         (list-scroll       (gtk:make-scrolled-window))
-         (description       (gtk:make-label
-                             :str
-                             "Select a command or tool. Authentication and interactive Lisp are available in Full console."))
-         (arguments         (gtk:make-text-view))
-         (argument-buffer   (gtk:text-view-buffer arguments))
-         (argument-scroll   (gtk:make-scrolled-window))
-         (actions           (gtk:make-box :orientation gtk:+orientation-horizontal+
-                                          :spacing     8))
-         (argument-title    (gtk:make-label :str "Literal argument list"))
-         (run               (gtk:make-button :label "Run operation"))
-         (output            (gtk:make-text-view))
-         (output-buffer     (gtk:text-view-buffer output))
-         (output-scroll     (gtk:make-scrolled-window))
-         (status            (gtk:make-label
-                             :str "Loading current channel operations..."))
-         (dispatcher        (desktop-main-loop-dispatcher-create))
-         (catalog           nil)
-         (filtered          nil)
+  (let* ((window               (gtk:make-window))
+         (root                 (gtk:make-box :orientation gtk:+orientation-vertical+
+                                             :spacing     12))
+         (toolbar              (gtk:make-box :orientation gtk:+orientation-horizontal+
+                                             :spacing     8))
+         (search               (gtk:make-search-entry))
+         (refresh              (gtk:make-button :label "Refresh"))
+         (console              (gtk:make-button :label "Full console"))
+         (list-box             (gtk:make-list-box))
+         (list-scroll          (gtk:make-scrolled-window))
+         (description          (gtk:make-label
+                                :str
+                                "Select a command or tool. Authentication and interactive Lisp are available in Full console."))
+         (arguments            (gtk:make-text-view))
+         (argument-buffer      (gtk:text-view-buffer arguments))
+         (argument-scroll      (gtk:make-scrolled-window))
+         (actions              (gtk:make-box :orientation gtk:+orientation-horizontal+
+                                             :spacing     8))
+         (argument-title       (gtk:make-label :str "Literal argument list"))
+         (run                  (gtk:make-button :label "Run operation"))
+         (output               (gtk:make-text-view))
+         (output-buffer        (gtk:text-view-buffer output))
+         (output-scroll        (gtk:make-scrolled-window))
+         (status               (gtk:make-label
+                                :str "Loading current channel operations..."))
+         (dispatcher           (desktop-main-loop-dispatcher-create))
+         (catalog              nil)
+         (filtered             nil)
          (catalog-subscription nil)
-         (selected          nil)
-         (request-generation 0)
-         (running-p         nil)
-         (closed-p          nil))
+         (selected             nil)
+         (request-generation   0)
+         (running-p            nil)
+         (closed-p             nil))
     (setf (gtk:window-title window) "Caprilith capabilities"
           (gtk:window-transient-for window) parent
           (gtk:window-default-size window) '(900 820)
@@ -319,9 +319,11 @@
       (gtk:box-append root child))
     (labels ((post (function)
                (desktop-main-loop-dispatcher-post dispatcher function))
+
              (show-error (condition)
                (setf (gtk:text-buffer-text output-buffer)
                      (princ-to-string condition)))
+
              (render-filter ()
                (let ((query (string-downcase (gtk:editable-text search))))
                  (setf filtered
@@ -359,6 +361,7 @@
                                    (channel-subscription-identifier
                                     catalog-subscription)
                                    "disconnected")))))
+
              (refresh-catalog ()
                (let ((subscription
                        (desktop-conversation-view-subscription view))
@@ -388,6 +391,7 @@
                          (lambda ()
                            (when (= generation request-generation)
                              (show-error condition))))))))))
+
              (select-operation (row)
                (when row
                  (let ((item (nth (gtk:list-box-row-index row) filtered)))
@@ -409,6 +413,7 @@
                                    (getf item :argument-hint)
                                    (getf item :help)
                                    (getf item :argument-schema)))))))
+
              (invoke-selected ()
                (handler-case
                    (let* ((item         selected)
@@ -470,6 +475,7 @@
                                          (getf selected
                                                :terminal-owning-p))))))))))
                  (error (condition) (show-error condition))))
+
              (open-console ()
                (setf (gtk:widget-sensitive-p console) nil)
                (desktop-worker--run

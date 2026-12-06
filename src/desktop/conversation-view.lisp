@@ -319,7 +319,7 @@
      message)
     ((listp message)
      (let* ((properties (if (evenp (length message)) message (rest message)))
-            (text (or (getf properties :text) (getf properties :content))))
+            (text       (or (getf properties :text) (getf properties :content))))
        (if (stringp text) text "")))
     (t
      "")))
@@ -380,10 +380,10 @@
 (-> desktop-chat-message-row (t) t)
 (defun desktop-chat-message-row (message)
   "Build a wrapping, selectable message with an explicit plain-text Copy action."
-  (let ((row (gtk:make-box :orientation gtk:+orientation-horizontal+ :spacing 8))
-        (label (desktop-conversation-view--make-message-label message))
+  (let ((row    (gtk:make-box :orientation gtk:+orientation-horizontal+ :spacing 8))
+        (label  (desktop-conversation-view--make-message-label message))
         (button (gtk:make-button :label "Copy"))
-        (text (desktop-chat-message-text message)))
+        (text   (desktop-chat-message-text message)))
     (setf (gtk:widget-name row) "desktop-message-row"
           (gtk:widget-name button) "desktop-message-copy"
           (gtk:widget-valign button) gtk:+align-start+
@@ -532,16 +532,16 @@
                 (and handler
                      (gobject:signal-handler-is-connected adjustment handler))
               (gobject:signal-handler-disconnect adjustment handler))))
-        (let ((widget (desktop-chat-follow-widget state))
+        (let ((widget  (desktop-chat-follow-widget state))
               (handler (desktop-chat-follow-close-handler state)))
           (when
               (and widget handler
                    (gobject:signal-handler-is-connected widget handler))
             (gobject:signal-handler-disconnect widget handler)))
         (remhash view *desktop-chat-follow-states*)))
-    (let* ((scroll (desktop-conversation-view-history-scroll view))
+    (let* ((scroll     (desktop-conversation-view-history-scroll view))
            (adjustment (gtk:scrolled-window-vadjustment scroll))
-           (handler (desktop-conversation-view-scroll-handler view)))
+           (handler    (desktop-conversation-view-scroll-handler view)))
       (when
           (and adjustment handler
                (gobject:signal-handler-is-connected adjustment handler))
@@ -557,7 +557,7 @@
     (let ((signature (getf state :messages)))
       (unless (equal signature (desktop-conversation-view-last-history view))
         (let ((history (desktop-conversation-view-history-list view))
-              (labels (mapcar #'desktop-chat-message-row signature)))
+              (labels  (mapcar #'desktop-chat-message-row signature)))
           (gtk:list-box-remove-all history)
           (dolist (label labels) (gtk:list-box-append history label))
           (setf (desktop-conversation-view-last-history view) signature)
@@ -571,19 +571,26 @@
 (-> desktop-chat-activity (list) keyword)
 (defun desktop-chat-activity (state)
   "Classify current connection, approval and turn activity for the chat toolbar."
-  (cond ((eq (getf state :connection-state) :disconnected) :offline)
-        ((not (eq (getf state :connection-state) :ready)) :connecting)
-        ((getf state :pending-approval) :approval)
-        ((member (getf state :status) '(:cancelling :stopping)) :stopping)
+  (cond ((eq (getf state :connection-state) :disconnected)
+         :offline)
+        ((not (eq (getf state :connection-state) :ready))
+         :connecting)
+        ((getf state :pending-approval)
+         :approval)
+        ((member (getf state :status) '(:cancelling :stopping))
+         :stopping)
         ((and (desktop-conversation-view--busy-p state)
               (plusp (length (getf state :streaming-text))))
          :replying)
-        ((desktop-conversation-view--busy-p state) :working) (t :ready)))
+        ((desktop-conversation-view--busy-p state)
+         :working)
+        (t
+         :ready)))
 
 (-> desktop-chat-feedback-update (desktop-conversation-view) null)
 (defun desktop-chat-feedback-update (view)
   "Update Latest without moving the viewport or consuming unread content."
-  (let* ((widget (desktop-conversation-view-widget view))
+  (let* ((widget      (desktop-conversation-view-widget view))
          (button
            (and widget
                 (desktop-widget-find-by-name widget "desktop-latest-button")))
@@ -610,7 +617,7 @@
 (defun desktop-conversation-view--render-status (view state)
   "Show readable activity and unread feedback instead of transport event names."
   (let* ((activity (desktop-chat-activity state))
-         (widget (desktop-conversation-view-widget view))
+         (widget   (desktop-conversation-view-widget view))
          (spinner
            (and widget
                 (desktop-widget-as
@@ -622,13 +629,20 @@
              (member activity '(:connecting :working :replying :stopping))))))
     (desktop-conversation-view--set-status view
                                            (case activity
-                                             (:offline "Offline, draft kept")
-                                             (:connecting "Connecting...")
-                                             (:approval "Needs approval")
-                                             (:stopping "Stopping...")
-                                             (:replying "Replying...")
-                                             (:working "Working...")
-                                             (otherwise "Ready")))
+                                             (:offline
+                                              "Offline, draft kept")
+                                             (:connecting
+                                              "Connecting...")
+                                             (:approval
+                                              "Needs approval")
+                                             (:stopping
+                                              "Stopping...")
+                                             (:replying
+                                              "Replying...")
+                                             (:working
+                                              "Working...")
+                                             (otherwise
+                                              "Ready")))
     (when spinner
       (setf (gtk:widget-visible-p spinner) running-p)
       (if running-p

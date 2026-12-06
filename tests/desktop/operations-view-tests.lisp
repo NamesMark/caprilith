@@ -973,7 +973,7 @@
              (desktop-operations-tests--subscription :identifier "channel;one"))
            (disconnected
              (desktop-operations-tests--subscription :identifier ""))
-           (created nil)
+           (created  nil)
            (launched nil))
        (test-call-with-function-replacements
         (list
@@ -1114,18 +1114,18 @@
   (let* ((subscription
            (desktop-operations-tests--subscription
             :identifier "capability-channel"))
-         (items (list (list :name "shell.open" :kind :command
-                            :description "Open the shell"
-                            :terminal-owning-p t :argument-hint nil
-                            :help "Interactive command." :argument-schema nil)
-                      (list :name "widget.inspect" :kind :tool
-                            :description "Inspect a widget"
-                            :terminal-owning-p nil
-                            :argument-hint "(:limit 10)"
-                            :help "Native inspection."
-                            :argument-schema nil)))
-         (calls nil)
-         (tasks nil)
+         (items       (list (list :name "shell.open" :kind :command
+                                  :description "Open the shell"
+                                  :terminal-owning-p t :argument-hint nil
+                                  :help "Interactive command." :argument-schema nil)
+                            (list :name "widget.inspect" :kind :tool
+                                  :description       "Inspect a widget"
+                                  :terminal-owning-p nil
+                                  :argument-hint     "(:limit 10)"
+                                  :help              "Native inspection."
+                                  :argument-schema   nil)))
+         (calls       nil)
+         (tasks       nil)
          (dispatchers nil))
     (let ((create (symbol-function 'desktop-main-loop-dispatcher-create)))
       (test-call-with-function-replacements
@@ -1142,7 +1142,7 @@
                 (if (eq command :operations)
                     (list :result
                           (list :outcome :ok
-                                :value (list :items items)))
+                                :value   (list :items items)))
                     (list :result
                           (list :outcome :ok
                                 :value
@@ -1231,12 +1231,12 @@
          (replacement
            (desktop-operations-tests--subscription
             :identifier "replacement-channel"))
-         (items (list (list :name "widget.inspect" :kind :tool
-                            :description "Inspect a widget"
-                            :terminal-owning-p nil :argument-hint "()"
-                            :help "Native inspection." :argument-schema nil)))
-         (calls nil)
-         (tasks nil)
+         (items       (list (list :name "widget.inspect" :kind :tool
+                                  :description "Inspect a widget"
+                                  :terminal-owning-p nil :argument-hint "()"
+                                  :help "Native inspection." :argument-schema nil)))
+         (calls       nil)
+         (tasks       nil)
          (dispatchers nil))
     (let ((create (symbol-function 'desktop-main-loop-dispatcher-create)))
       (test-call-with-function-replacements
@@ -1252,7 +1252,7 @@
                 (push (list subscription command arguments) calls)
                 (list :result
                       (list :outcome :ok
-                            :value (list :items items))))))
+                            :value   (list :items items))))))
        (lambda ()
          (desktop-operations-tests--with-capability-window
           original

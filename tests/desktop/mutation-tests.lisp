@@ -226,8 +226,8 @@
 (-> test-desktop-mutation-rewrite-function () null)
 (defun test-desktop-mutation-rewrite-function ()
   "Test checked rewriting of retained desktop function source."
-  (let ((name (intern "TEST-DESKTOP-MUTATION-REWRITE-TARGET" '#:autolith))
-        (profile :test-desktop-profile)
+  (let ((name     (intern "TEST-DESKTOP-MUTATION-REWRITE-TARGET" '#:autolith))
+        (profile  :test-desktop-profile)
         (recorded nil))
     (unwind-protect
          (progn

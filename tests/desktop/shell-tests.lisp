@@ -301,7 +301,7 @@ windows immediately; a deferred test closes them from its own later callback."
 
 (-> test-desktop-shell-narrow-window () null)
 (defun test-desktop-shell-narrow-window ()
-  "At 640 by 600 chat stays usable with hidden channels and a real composer."
+  "At the restored 760 by 860 size chat stays usable with hidden channels and a real composer."
   (let ((subscription (desktop-shell-tests--subscription)))
     (desktop-shell-tests--with-narrow-shell
      subscription
@@ -362,7 +362,7 @@ windows immediately; a deferred test closes them from its own later callback."
 
 (-> test-desktop-shell-narrow-disconnected () null)
 (defun test-desktop-shell-narrow-disconnected ()
-  "A disconnected status cannot force the 640 pixel window wider."
+  "A disconnected status cannot force the restored 760 pixel window wider."
   (let ((subscription
           (desktop-shell-tests--subscription
            :snapshot '(:connection-state :disconnected))))
@@ -628,16 +628,20 @@ windows immediately; a deferred test closes them from its own later callback."
 
 (-> test-desktop-shell-compact-window () null)
 (defun test-desktop-shell-compact-window ()
-  "Chat folding shrinks the live window request to 440 by 500 and back."
+  "Chat folding shrinks the live window to an allocated 440 by 500 and back."
   (let ((subscription (desktop-shell-tests--subscription)))
     (desktop-shell-tests--with-narrow-shell
      subscription
      (lambda (window shell conversation operations avatar close)
-       (declare (ignore operations avatar close))
+       (declare (ignore operations avatar))
        (desktop-shell-tests--check
         (equal '(760 860)
                (multiple-value-list (gtk:window-default-size window)))
         "the mapped shell starts at its expanded default size")
+       (desktop-shell-tests--check
+        (and (= 760 (gtk:widget-width window))
+             (= 860 (gtk:widget-height window)))
+        "the mapped shell allocates the expanded 760 by 860 reading size")
        (let ((toggle  (desktop-widget-find-by-name
                        (desktop-shell-widget shell) "desktop-chat-toggle"))
              (compact (desktop-widget-find-by-name
@@ -646,33 +650,90 @@ windows immediately; a deferred test closes them from its own later callback."
                                       "the shell installs its chat toggle")
          (desktop-shell-tests--check compact
                                       "the shell installs its compact control")
-         (when toggle
-           (desktop-shell-tests--click toggle)
-           (desktop-shell-tests--check
-            (not (gtk:widget-visible-p
-                  (desktop-conversation-view-widget conversation)))
-            "the chat toggle folds the conversation away")
-           (desktop-shell-tests--check
-            (equal '(440 500)
-                   (multiple-value-list (gtk:window-default-size window)))
-            "folding chat requests the 440 by 500 companion size")
-           (when compact
-             (desktop-shell-tests--click compact)
-             (desktop-shell-tests--check
-              (equal '(440 500)
-                     (multiple-value-list (gtk:window-default-size window)))
-              "the compact control keeps the companion size while chat is folded"))
-           (desktop-shell-tests--click toggle)
-           (desktop-shell-tests--check
-            (equal '(760 860)
-                   (multiple-value-list (gtk:window-default-size window)))
-            "showing chat restores the 760 by 860 reading size")
-           (when compact
-             (desktop-shell-tests--click compact)
-             (desktop-shell-tests--check
-              (equal '(760 860)
-                     (multiple-value-list (gtk:window-default-size window)))
-              "the compact control restores the expanded reading size")))))))
+         (labels ((after-layout (continuation)
+                    (gtk:timeout-add
+                     200
+                     (lambda ()
+                       (funcall continuation)
+                       nil)))
+
+                  (check-expanded (description)
+                    (desktop-shell-tests--check
+                     (and (= 760 (gtk:widget-width window))
+                          (= 860 (gtk:widget-height window)))
+                     description))
+
+                  (check-companion (description)
+                    ;; GTK clamps the requested 440 by 500 to the companion's
+                    ;; minimum allocation.
+                    (desktop-shell-tests--check
+                     (and (<= 440 (gtk:widget-width window))
+                          (<= 500 (gtk:widget-height window))
+                          (< (gtk:widget-width window) 760)
+                          (< (gtk:widget-height window) 860))
+                     description))
+
+                  (compact-expanded-then ()
+                    (if compact
+                        (progn
+                          (desktop-shell-tests--click compact)
+                          (desktop-shell-tests--check
+                           (equal '(760 860)
+                                  (multiple-value-list
+                                   (gtk:window-default-size window)))
+                           "the compact control restores the expanded reading size")
+                          (after-layout
+                           (lambda ()
+                             (check-expanded
+                              "the compact control allocates the expanded reading size")
+                             (funcall close))))
+                        (funcall close)))
+
+                  (unfold-then ()
+                    (desktop-shell-tests--click toggle)
+                    (desktop-shell-tests--check
+                     (equal '(760 860)
+                            (multiple-value-list (gtk:window-default-size window)))
+                     "showing chat restores the 760 by 860 reading size")
+                    (after-layout
+                     (lambda ()
+                       (check-expanded
+                        "showing chat allocates the 760 by 860 reading size")
+                       (compact-expanded-then))))
+
+                  (compact-folded-then ()
+                    (if compact
+                        (progn
+                          (desktop-shell-tests--click compact)
+                          (desktop-shell-tests--check
+                           (equal '(440 500)
+                                  (multiple-value-list
+                                   (gtk:window-default-size window)))
+                           "the compact control keeps the companion size while chat is folded")
+                          (after-layout
+                           (lambda ()
+                             (check-companion
+                              "the compact control allocates the companion size while chat is folded")
+                             (unfold-then))))
+                        (unfold-then))))
+           (if toggle
+               (progn
+                 (desktop-shell-tests--click toggle)
+                 (desktop-shell-tests--check
+                  (not (gtk:widget-visible-p
+                        (desktop-conversation-view-widget conversation)))
+                  "the chat toggle folds the conversation away")
+                 (desktop-shell-tests--check
+                  (equal '(440 500)
+                         (multiple-value-list (gtk:window-default-size window)))
+                  "folding chat requests the 440 by 500 companion size")
+                 (after-layout
+                  (lambda ()
+                    (check-companion
+                     "folding chat allocates the companion size")
+                    (compact-folded-then))))
+               (funcall close)))))
+     :deferred-p t))
   nil)
 
 (-> test-desktop-shell-reading-width () null)
