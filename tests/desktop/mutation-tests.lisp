@@ -223,6 +223,76 @@
            (fmakunbound 'test-desktop-mutation-ephemeral-target))))))
   nil)
 
+(-> test-desktop-mutation-rewrite-function () null)
+(defun test-desktop-mutation-rewrite-function ()
+  "Test checked rewriting of retained desktop function source."
+  (let ((name (intern "TEST-DESKTOP-MUTATION-REWRITE-TARGET" '#:autolith))
+        (profile :test-desktop-profile)
+        (recorded nil))
+    (unwind-protect
+         (progn
+           (setf (symbol-function name)
+                 (compile nil '(lambda (value &key (flag t))
+                                 (list value flag))))
+           (flet ((recording-define (called-profile source)
+                    "Record the proposed desktop definition."
+                    (setf recorded (list called-profile source))
+                    (list :recorded source)))
+             (test-call-with-function-replacements
+              (list (list 'desktop-process-profile (lambda () profile))
+                    (list 'desktop-mutation-define #'recording-define))
+              (lambda ()
+                (let ((expected
+                        (write-to-string
+                         (list 'defun name '(value &key (flag t))
+                               '(list flag value)))))
+                  (test-assert
+                   (equal
+                    (desktop-mutation-rewrite-function
+                     name
+                     (lambda (source)
+                       (declare (ignore source))
+                       '(lambda (value &key (flag t))
+                          (list flag value))))
+                    (list :recorded expected))
+                   "a valid rewrite journals one complete defun")
+                  (test-assert
+                   (equal recorded (list profile expected))
+                   "the rewrite uses the attached desktop profile")
+                  (test-assert
+                   (equal (third (read-from-string expected))
+                          '(value &key (flag t)))
+                   "the rewrite preserves the exact lambda list"))
+                (setf recorded nil)
+                (test-assert
+                 (null (desktop-mutation-rewrite-function name #'identity))
+                 "an identity rewrite installs nothing")
+                (test-assert (null recorded)
+                             "an identity rewrite journals nothing")
+                (test-assert
+                 (handler-case
+                     (progn
+                       (desktop-mutation-rewrite-function 'car #'identity)
+                       nil)
+                   (source-mutation-error () t))
+                 "missing retained source signals a mutation error")
+                (test-assert
+                 (handler-case
+                     (progn
+                       (desktop-mutation-rewrite-function
+                        name
+                        (lambda (source)
+                          (declare (ignore source))
+                          '(lambda (value) value)))
+                       nil)
+                   (source-mutation-error () t))
+                 "a changed lambda list signals a mutation error")
+                (test-assert (null recorded)
+                             "a rejected rewrite journals nothing")))))
+      (when (fboundp name)
+        (fmakunbound name))))
+  nil)
+
 (-> test-desktop-mutation-rejects-secret-source () null)
 (defun test-desktop-mutation-rejects-secret-source ()
   "Reject credential-bearing sources before any journal write."

@@ -34,6 +34,40 @@
       (self-install-definition configuration source :package package)
       (lastcar (image-commit-pending-records configuration)))))
 
+(-> desktop-mutation-rewrite-function (symbol function) (option list))
+(defun desktop-mutation-rewrite-function (name transformer)
+  "Transform NAME's copied retained lambda source, preserving its calling convention.
+
+TRANSFORMER receives a copy of the retained lambda form. A changed lambda list,
+or a function without retained source, signals SOURCE-MUTATION-ERROR. An
+identity rewrite journals nothing; any other result is installed as a complete
+DEFUN."
+  (unless (and (symbolp name) (fboundp name))
+    (error 'source-mutation-error
+           :message   "The function is not defined."
+           :tool-name "desktop source edit"
+           :pathname  nil))
+  (let ((original
+          (first (multiple-value-list
+                  (function-lambda-expression (fdefinition name))))))
+    (unless (and (consp original) (eq (first original) 'lambda))
+      (error 'source-mutation-error
+             :message   "No retained lambda source. Supply a complete desktop definition."
+             :tool-name "desktop source edit"
+             :pathname  nil))
+    (let ((rewritten (funcall transformer (copy-tree original))))
+      (unless (and (consp rewritten)
+                   (eq (first rewritten) 'lambda)
+                   (equal (second original) (second rewritten)))
+        (error 'source-mutation-error
+               :message   "The edit changed the calling convention."
+               :tool-name "desktop source edit"
+               :pathname  nil))
+      (unless (equal original rewritten)
+        (desktop-mutation-define
+         (desktop-process-profile)
+         (write-to-string (list* 'defun name (rest rewritten))))))))
+
 (-> desktop-mutation-set
     (desktop-profile string string &key (:package package))
     list)

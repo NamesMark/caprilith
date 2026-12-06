@@ -1330,6 +1330,7 @@
   test-durable-self-mutation
   test-image-replay-stale-definitions
   test-image-commit-skipped-entry-key
+  test-self-source-optional-components
   test-lisp-source-undefined-name
   test-lisp-apropos
   test-lisp-describe-designators)

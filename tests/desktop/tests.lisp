@@ -105,6 +105,7 @@
     test-desktop-mutation-set-and-discard
     test-desktop-mutation-exercise-journal
     test-desktop-mutation-eval-ephemeral
+    test-desktop-mutation-rewrite-function
     test-desktop-mutation-rejects-secret-source
     test-desktop-commit-async-status
     test-desktop-commit-checker-is-focused

@@ -2135,7 +2135,7 @@
 
 (-> test-self-source-optional-components () null)
 (defun test-self-source-optional-components ()
-  "Test source lookup respects loaded optional, shared and feature-gated owners."
+  "Test source lookup respects loaded optional, attached and feature-gated owners."
   (with-test-configuration (configuration root)
     (declare (ignore configuration))
     (let* ((source-configuration (test-configuration-for-source-root root))
@@ -2193,7 +2193,51 @@
                                               'test-source-reader-shared)
                     nil)
                 (reader-error () t))
-              "a malformed non-optional tracked file still fails source lookup"))
+              "a malformed non-optional tracked file still fails source lookup")
+             (let* ((project-root
+                      (asdf:system-source-directory :autolith))
+                    (gated
+                      (if (uiop:featurep :win32)
+                          "src/core/platform-posix.lisp"
+                          "src/core/platform-win32.lisp"))
+                    (desktop-profile-bound-p
+                      (fboundp 'desktop-process-profile)))
+               (dolist (name '("autolith/desktop-core"
+                               "autolith/desktop"
+                               "autolith/structural"))
+                 (asdf:find-system name))
+               (unless desktop-profile-bound-p
+                 (setf (symbol-function 'desktop-process-profile)
+                       (lambda () nil)))
+               (unwind-protect
+                    (test-call-with-function-replacements
+                     (list (list 'desktop-process-profile
+                                 (lambda () :attached))
+                           (list 'asdf:already-loaded-systems
+                                 (lambda () nil)))
+                     (lambda ()
+                       (let ((withheld (self-source--withheld-files
+                                        :root project-root)))
+                         (flet ((withheld-p (pathname)
+                                  "Return true when PATHNAME is withheld."
+                                  (member pathname withheld :test #'string=)))
+                           (test-assert
+                            (not (withheld-p "src/self/tools.lisp"))
+                            "an attached desktop keeps the core sources")
+                           (test-assert
+                            (not (withheld-p "src/desktop/mutation.lisp"))
+                            "an attached desktop keeps desktop-core sources")
+                           (test-assert
+                            (not (withheld-p "src/desktop/projection.lisp"))
+                            "an attached desktop keeps desktop sources")
+                           (test-assert
+                            (withheld-p "src/structural/tools.lisp")
+                            "an unloaded optional system stays withheld")
+                           (test-assert
+                            (withheld-p gated)
+                            "a feature-gated component stays withheld")))))
+                 (unless desktop-profile-bound-p
+                   (fmakunbound 'desktop-process-profile)))))
         (asdf:clear-system loaded-name)
         (asdf:clear-system unloaded-name)
         (when (fboundp 'test-source-reader-shared)

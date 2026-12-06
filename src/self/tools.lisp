@@ -1192,12 +1192,15 @@ A failed read is remembered and signaled again for every later lookup."
 (-> self-source--withheld-files (&key (:root pathname)) list)
 (defun self-source--withheld-files
     (&key (root (asdf:system-source-directory (asdf:find-system "autolith"))))
-  "Return source paths unavailable in this image through ASDF component boundaries.
+  "Return source paths excluded by features and unloaded optional systems.
 
-Feature-withheld components and unloaded optional Autolith systems may refer to
-packages absent from this image. Do not read those files during source lookup.
-Files shared with a loaded system are available through that system."
-  (let* ((loaded    (asdf:already-loaded-systems))
+An attached desktop contains Autolith, desktop-core and desktop even when its
+saved core has no ASDF load timestamps for those systems."
+  (let* ((loaded    (union (asdf:already-loaded-systems)
+                           (when (and (fboundp 'desktop-process-profile)
+                                      (desktop-process-profile))
+                             '("autolith" "autolith/desktop-core" "autolith/desktop"))
+                           :test #'string-equal))
          (systems   (loop for name in (asdf:registered-systems)
                           when (or (string= name "autolith")
                                    (uiop:string-prefix-p "autolith/" name))
