@@ -190,6 +190,110 @@ tooltip {
   color: #F2F4FA;
   border-radius: 8px;
 }
+
+/* Translucent companion: full-opacity avatar and text. */
+window, .background { background-color: rgba(16, 19, 31, 0.06); }
+#desktop-shell, #desktop-shell-pages, #desktop-chat-page,
+#desktop-companion-stage, #desktop-shell-header { background-color: transparent; }
+headerbar { background: rgba(16, 19, 31, 0.55); border: none; box-shadow: none; min-height: 28px; }
+#desktop-shell-header { padding: 2px 0; }
+#desktop-shell-title { color: rgba(242, 244, 250, 0.65); font-size: 12px; }
+#desktop-conversation-view, #desktop-operations-view, #desktop-mutation-view {
+  background-color: rgba(16, 19, 31, 0.62); border-radius: 16px; padding: 4px;
+}
+#desktop-history-list row, #desktop-jobs-list row,
+#desktop-model-list row, #desktop-permission-options row {
+  background-color: rgba(36, 43, 61, 0.32);
+  border-color: rgba(166, 177, 205, 0.12);
+  border-radius: 10px; margin: 2px 4px; padding: 6px 8px;
+}
+#desktop-history-list row:hover, #desktop-jobs-list row:hover,
+#desktop-model-list row:hover { background-color: rgba(55, 66, 91, 0.58); }
+#desktop-composer, #desktop-streaming-text, #desktop-job-transcript,
+#desktop-mutation-diff, entry {
+  background-color: rgba(20, 25, 39, 0.65);
+  border-color: rgba(166, 177, 205, 0.18); border-radius: 10px;
+}
+#desktop-composer { padding: 7px 9px; }
+textview text, scrolledwindow, viewport { background-color: transparent; }
+button {
+  background-color: rgba(36, 43, 61, 0.48);
+  border-color: rgba(166, 177, 205, 0.16);
+  border-radius: 8px; padding: 4px 9px; min-height: 22px;
+}
+button:hover { background-color: rgba(65, 77, 104, 0.76); }
+#desktop-new-chat, #desktop-capture-screen {
+  background-color: rgba(36, 43, 61, 0.5);
+  border-color: rgba(156, 140, 255, 0.38); color: #E8E3FF;
+}
+#desktop-capture-screen { border-color: rgba(121, 226, 194, 0.38); color: #B5F5E3; }
+#desktop-new-chat:hover { background-color: rgba(156, 140, 255, 0.3); }
+#desktop-capture-screen:hover { background-color: rgba(121, 226, 194, 0.23); }
+#desktop-status { font-size: 12px; padding: 2px 4px; }
+#desktop-steer-toggle { font-size: 12px; }
+
+/* Consistent action targets, focus rings, and panel gutters. */
+#desktop-shell button {
+  min-height: 28px; min-width: 40px;
+  padding: 6px 12px; border-radius: 10px;
+  border-color: rgba(179, 190, 218, 0.26);
+  background-color: rgba(32, 39, 57, 0.72);
+}
+#desktop-shell button:hover {
+  background-color: rgba(69, 80, 110, 0.84);
+  border-color: rgba(190, 201, 230, 0.5);
+}
+#desktop-shell button:active {
+  background-color: rgba(105, 88, 181, 0.8);
+}
+#desktop-shell button:focus-visible {
+  outline: 2px solid #B4A7FF; outline-offset: 2px;
+}
+#desktop-shell button:disabled {
+  color: rgba(183, 191, 212, 0.55);
+  background-color: rgba(32, 39, 57, 0.4);
+  border-color: rgba(179, 190, 218, 0.1);
+}
+#desktop-shell #desktop-send {
+  background-color: rgba(120, 99, 213, 0.86);
+  border-color: rgba(190, 174, 255, 0.7);
+  color: #FFFFFF; font-weight: 600;
+}
+#desktop-shell #desktop-send:hover { background-color: rgba(143, 119, 239, 0.94); }
+#desktop-conversation-view, #desktop-operations-view, #desktop-mutation-view {
+  padding: 8px; border-radius: 14px;
+}
+#desktop-conversation-nav { margin-bottom: 6px; }
+#desktop-history-list row { margin: 3px 0; padding: 8px 10px; }
+#desktop-composer { padding: 10px 12px; border-radius: 12px; }
+#desktop-shell-header button { min-width: 56px; }
+
+#desktop-capabilities { background-color: rgba(16, 19, 31, 0.94); }
+#desktop-capabilities button { min-height: 28px; padding: 6px 12px; border-radius: 10px; }
+#desktop-capability-list { background-color: transparent; }
+#desktop-capability-list row { border-radius: 8px; margin: 2px 0; }
+#desktop-capability-list row:selected { background-color: rgba(135, 111, 226, 0.44); }
+#desktop-capability-search { padding: 8px 12px; border-radius: 10px; }
+#desktop-capability-arguments, #desktop-capability-output {
+  background-color: rgba(30, 36, 52, 0.88); color: #F2F4FA;
+  border: 1px solid rgba(179, 190, 218, 0.24); border-radius: 10px; padding: 10px 12px;
+  font-family: monospace;
+}
+#desktop-capability-arguments text, #desktop-capability-output text { background-color: transparent; }
+#desktop-capability-run { background-color: rgba(120, 99, 213, 0.86); color: #FFFFFF; }
+#desktop-capabilities button:focus-visible { outline: 2px solid #B4A7FF; outline-offset: 2px; }
+#desktop-operations-tabs { background-color: transparent; border: none; }
+#desktop-operations-tabs > header { background-color: transparent; padding: 4px; border: none; }
+#desktop-operations-tabs tab { padding: 8px 12px; border-radius: 8px; margin: 2px; }
+#desktop-operations-tabs tab:checked { background-color: rgba(135, 111, 226, 0.3); }
+
+
+#desktop-conversation-view.chat-focused {
+  background-color: rgba(16, 19, 31, 0.90);
+  border: 1px solid rgba(156, 140, 255, 0.20);
+  border-radius: 14px;
+  padding: 8px;
+}
 "
   "The compact Caprilith dark token palette and readable surface styling.")
 

@@ -240,7 +240,7 @@ windows immediately; a deferred test closes them from its own later callback."
                             (gtk:widget-size-request
                              (desktop-avatar-widget
                               (desktop-shell-avatar shell))))))
-          "the companion keeps its 280 pixel stage")
+          "the companion keeps its 420 pixel stage")
          (let ((layers (desktop-capri-state-layers
                         (desktop-avatar-state (desktop-shell-avatar shell))
                         0)))
@@ -308,9 +308,16 @@ windows immediately; a deferred test closes them from its own later callback."
      (lambda (window shell conversation operations avatar close)
        (declare (ignore close))
        (desktop-shell-tests--check
-        (equal '(640 600)
+        (= 760 (gtk:widget-width window))
+        "the live shell restores its 760 pixel compact allocation")
+       (desktop-shell-tests--check
+        (not (equal '(640 600)
+                    (multiple-value-list (gtk:window-default-size window))))
+        "the live shell replaces the requested 640 by 600 test size")
+       (desktop-shell-tests--check
+        (equal '(760 860)
                (multiple-value-list (gtk:window-default-size window)))
-        "the narrow window keeps its requested size")
+        "the mapped shell restores its compact window default size")
        (desktop-shell-tests--check
         (eq :chat (desktop-shell-page shell))
         "the narrow window opens on chat")
@@ -365,8 +372,8 @@ windows immediately; a deferred test closes them from its own later callback."
        (declare (ignore shell operations avatar close))
        (let ((status (desktop-conversation-view-status-label conversation)))
          (desktop-shell-tests--check
-          (<= (gtk:widget-width window) 640)
-          "the disconnected window keeps its 640 pixel allocation")
+          (= 760 (gtk:widget-width window))
+          "the disconnected window keeps the restored 760 pixel allocation")
          (desktop-shell-tests--check
           (equal "Offline, draft kept"
                  (gtk:label-label status))
@@ -503,4 +510,370 @@ windows immediately; a deferred test closes them from its own later callback."
           (not (desktop-shell-tests--ancestor-p
                 (desktop-conversation-view-widget conversation) models))
           "settings never appear in the chat flow")))))
+  nil)
+
+(-> desktop-shell-tests--pointer-key (t) integer)
+(defun desktop-shell-tests--pointer-key (widget)
+  "Return WIDGET's pointer address as the shell registry key."
+  (cffi:pointer-address (gobject:object-pointer widget)))
+
+(-> desktop-shell-tests--count-by-name (t string) integer)
+(defun desktop-shell-tests--count-by-name (widget name)
+  "Return how many widgets named NAME WIDGET's subtree contains."
+  (if (null widget)
+      0
+      (+ (if (string= name (gtk:widget-name widget)) 1 0)
+         (loop for child = (gtk:widget-first-child widget)
+                 then (gtk:widget-next-sibling child)
+               while child
+               sum (desktop-shell-tests--count-by-name child name)))))
+
+(-> desktop-shell-tests--emit-signal (t string) null)
+(defun desktop-shell-tests--emit-signal (object name)
+  "Emit OBJECT's argument-free signal NAME through GTK."
+  (cffi:foreign-funcall-pointer-varargs
+   (cffi:foreign-symbol-pointer "g_signal_emit_by_name")
+   ()
+   (:pointer (gobject:object-pointer object) :string name))
+  nil)
+
+(-> desktop-shell-tests--has-css-class (t string) boolean)
+(defun desktop-shell-tests--has-css-class (widget class)
+  "Return whether WIDGET carries the CSS CLASS."
+  (cffi:foreign-funcall-pointer
+   (cffi:foreign-symbol-pointer "gtk_widget_has_css_class")
+   ()
+   :pointer (gobject:object-pointer widget)
+   :string  class
+   :boolean))
+
+(-> desktop-shell-tests--button-label (t) (option string))
+(defun desktop-shell-tests--button-label (button)
+  "Return BUTTON's visible label text."
+  (cffi:foreign-funcall-pointer
+   (cffi:foreign-symbol-pointer "gtk_button_get_label")
+   ()
+   :pointer (gobject:object-pointer button)
+   :string))
+
+(-> desktop-shell-tests--label-text (t) (option string))
+(defun desktop-shell-tests--label-text (label)
+  "Return LABEL's text."
+  (cffi:foreign-funcall-pointer
+   (cffi:foreign-symbol-pointer "gtk_label_get_label")
+   ()
+   :pointer (gobject:object-pointer label)
+   :string))
+
+(-> desktop-shell-tests--propagation-phase (t) integer)
+(defun desktop-shell-tests--propagation-phase (controller)
+  "Return CONTROLLER's GTK propagation phase."
+  (cffi:foreign-funcall-pointer
+   (cffi:foreign-symbol-pointer "gtk_event_controller_get_propagation_phase")
+   ()
+   :pointer (gobject:object-pointer controller)
+   :int))
+
+(-> desktop-shell-tests--controllers (t) list)
+(defun desktop-shell-tests--controllers (widget)
+  "Return the event controllers WIDGET observes."
+  (let ((model (gtk:widget-observe-controllers widget)))
+    (loop for index below (gio:list-model-n-items model)
+          for controller = (gio:list-model-get-item model index)
+          when controller
+            collect controller)))
+
+(-> desktop-shell-tests--emit-key
+    (t &key (:key-value integer) (:key-code integer) (:state integer)) boolean)
+(defun desktop-shell-tests--emit-key (controller &key key-value key-code state)
+  "Emit a real GTK key-pressed signal and return whether the handler took it."
+  (let ((answer (cffi:foreign-alloc :int :count 1)))
+    (unwind-protect
+         (progn
+           (setf (cffi:mem-ref answer :int) 0)
+           (cffi:foreign-funcall-pointer-varargs
+            (cffi:foreign-symbol-pointer "g_signal_emit_by_name")
+            ()
+            (:pointer (gobject:object-pointer controller)
+             :string  "key-pressed")
+            :uint    key-value
+            :uint    key-code
+            :int     state
+            :pointer answer)
+           (plusp (cffi:mem-ref answer :int)))
+      (cffi:foreign-free answer))))
+
+(-> test-desktop-shell-integrated-controls () null)
+(defun test-desktop-shell-integrated-controls ()
+  "The shell installs one organized control set even after repeated installation."
+  (let ((subscription (desktop-shell-tests--subscription)))
+    (desktop-shell-tests--with-shell
+     subscription
+     (lambda (shell)
+       (let ((widget (desktop-shell-widget shell)))
+         (desktop-shell--install-capabilities shell)
+         (desktop-shell--install-capabilities shell)
+         (dolist (name '("desktop-capabilities-button" "desktop-latest-button"
+                         "desktop-focus-chat" "desktop-composer-help"))
+           (desktop-shell-tests--check
+            (eql 1 (desktop-shell-tests--count-by-name widget name))
+            (format nil "the shell keeps one ~A control after repeated installation"
+                    name)))
+         (desktop-shell-tests--check
+          (eq shell
+              (gethash (desktop-shell-tests--pointer-key widget)
+                       *desktop-shell-registry*))
+          "the shell registers its widget pointer")))))
+  nil)
+
+(-> test-desktop-shell-compact-window () null)
+(defun test-desktop-shell-compact-window ()
+  "Chat folding shrinks the live window request to 440 by 500 and back."
+  (let ((subscription (desktop-shell-tests--subscription)))
+    (desktop-shell-tests--with-narrow-shell
+     subscription
+     (lambda (window shell conversation operations avatar close)
+       (declare (ignore operations avatar close))
+       (desktop-shell-tests--check
+        (equal '(760 860)
+               (multiple-value-list (gtk:window-default-size window)))
+        "the mapped shell starts at its expanded default size")
+       (let ((toggle  (desktop-widget-find-by-name
+                       (desktop-shell-widget shell) "desktop-chat-toggle"))
+             (compact (desktop-widget-find-by-name
+                       (desktop-shell-widget shell) "desktop-compact-window")))
+         (desktop-shell-tests--check toggle
+                                      "the shell installs its chat toggle")
+         (desktop-shell-tests--check compact
+                                      "the shell installs its compact control")
+         (when toggle
+           (desktop-shell-tests--click toggle)
+           (desktop-shell-tests--check
+            (not (gtk:widget-visible-p
+                  (desktop-conversation-view-widget conversation)))
+            "the chat toggle folds the conversation away")
+           (desktop-shell-tests--check
+            (equal '(440 500)
+                   (multiple-value-list (gtk:window-default-size window)))
+            "folding chat requests the 440 by 500 companion size")
+           (when compact
+             (desktop-shell-tests--click compact)
+             (desktop-shell-tests--check
+              (equal '(440 500)
+                     (multiple-value-list (gtk:window-default-size window)))
+              "the compact control keeps the companion size while chat is folded"))
+           (desktop-shell-tests--click toggle)
+           (desktop-shell-tests--check
+            (equal '(760 860)
+                   (multiple-value-list (gtk:window-default-size window)))
+            "showing chat restores the 760 by 860 reading size")
+           (when compact
+             (desktop-shell-tests--click compact)
+             (desktop-shell-tests--check
+              (equal '(760 860)
+                     (multiple-value-list (gtk:window-default-size window)))
+              "the compact control restores the expanded reading size")))))))
+  nil)
+
+(-> test-desktop-shell-reading-width () null)
+(defun test-desktop-shell-reading-width ()
+  "The shell centers its pages in a reading column at least a 12 pixel gutter wide."
+  (let ((subscription (desktop-shell-tests--subscription)))
+    (desktop-shell-tests--with-shell
+     subscription
+     (lambda (shell)
+       (let* ((widget (desktop-shell-widget shell))
+              (header (desktop-widget-find-by-name
+                       widget "desktop-shell-header"))
+              (pages  (desktop-widget-find-by-name
+                       widget "desktop-shell-pages")))
+         (desktop-shell-tests--check
+          (eql 170 (desktop-shell--apply-reading-width widget 1300))
+          "a wide shell reports a 170 pixel reading gutter")
+         (desktop-shell-tests--check
+          (and (= 170 (gtk:widget-margin-start header))
+               (= 170 (gtk:widget-margin-end header))
+               (= 170 (gtk:widget-margin-start pages))
+               (= 170 (gtk:widget-margin-end pages)))
+          "the header and pages share the wide reading gutter")
+         (desktop-shell-tests--check
+          (eql 20 (desktop-shell--apply-reading-width widget 1000))
+          "a 1000 pixel shell reports a 20 pixel gutter")
+         (desktop-shell-tests--check
+          (eql 12 (desktop-shell--apply-reading-width widget 700))
+          "a narrow shell keeps the minimum 12 pixel gutter")
+         (desktop-shell-tests--check
+          (and (= 12 (gtk:widget-margin-start header))
+               (= 12 (gtk:widget-margin-start pages)))
+          "the minimum gutter applies to both shell rows")))))
+  nil)
+
+(-> test-desktop-shell-focus-sync () null)
+(defun test-desktop-shell-focus-sync ()
+  "Focus chat hides the companion and synchronizes the reading-surface CSS class."
+  (let ((subscription (desktop-shell-tests--subscription)))
+    (desktop-shell-tests--with-shell
+     subscription
+     (lambda (shell)
+       (let* ((widget      (desktop-shell-widget shell))
+              (view-widget (desktop-conversation-view-widget
+                            (desktop-shell-conversation-view shell)))
+              (stage       (desktop-widget-find-by-name
+                            widget "desktop-companion-stage"))
+              (focus       (desktop-widget-find-by-name
+                            widget "desktop-focus-chat")))
+         (desktop-shell-tests--check stage
+                                      "the shell installs its companion stage")
+         (desktop-shell-tests--check focus
+                                      "the shell installs its Focus chat control")
+         (desktop-shell-tests--check
+          (not (desktop-shell-tests--has-css-class view-widget "chat-focused"))
+          "a visible companion leaves the reading surface unfocused")
+         (when focus
+           (desktop-shell-tests--click focus)
+           (desktop-shell-tests--check
+            (not (gtk:widget-visible-p stage))
+            "Focus chat hides the companion stage")
+           (desktop-shell-tests--check
+            (desktop-shell-tests--has-css-class view-widget "chat-focused")
+            "Focus chat marks the reading surface as focused")
+           (desktop-shell-tests--check
+            (equal "Show avatar" (desktop-shell-tests--button-label focus))
+            "the focus control offers to show the avatar again")
+           (desktop-shell-tests--click focus)
+           (desktop-shell-tests--check
+            (gtk:widget-visible-p stage)
+            "the focus control restores the companion stage")
+           (desktop-shell-tests--check
+            (not (desktop-shell-tests--has-css-class view-widget "chat-focused"))
+            "restoring the avatar clears the focused CSS class"))))))
+  nil)
+
+(-> test-desktop-shell-composer-help () null)
+(defun test-desktop-shell-composer-help ()
+  "The capture-phase Ctrl+L shortcut focuses once and leaves other keys alone."
+  (let ((subscription (desktop-shell-tests--subscription)))
+    (desktop-shell-tests--with-shell
+     subscription
+     (lambda (shell)
+       (let* ((widget      (desktop-shell-widget shell))
+              (view-widget (desktop-conversation-view-widget
+                            (desktop-shell-conversation-view shell)))
+              (controllers (desktop-shell-tests--controllers view-widget))
+              (controller  (first controllers))
+              (help        (desktop-widget-find-by-name
+                            widget "desktop-composer-help"))
+              (focused     nil))
+         (desktop-shell-tests--check
+          (eql 1 (length controllers))
+          "the shell adds exactly one composer shortcut controller")
+         (desktop-shell-tests--check
+          (and controller
+               (eql gtk:+propagation-phase-capture+
+                    (desktop-shell-tests--propagation-phase controller)))
+          "the composer shortcut controller runs in the capture phase")
+         (desktop-shell-tests--check help
+                                      "the shell installs its composer help")
+         (desktop-shell-tests--check
+          (equal "Enter sends · Shift+Enter newline · Ctrl+L message"
+                 (desktop-shell-tests--label-text help))
+          "the composer help names the discoverable keys")
+         (when controller
+           (test-call-with-function-replacements
+            (list
+             (list 'desktop-conversation-view-focus-composer
+                   (lambda (view)
+                     (declare (ignore view))
+                     (setf focused t))))
+            (lambda ()
+              (desktop-shell-tests--check
+               (desktop-shell-tests--emit-key
+                controller :key-value #x6c :key-code 0
+                           :state gdk:+modifier-type-control-mask+)
+               "Ctrl+L is consumed by the shell shortcut")
+              (desktop-shell-tests--check focused
+                                           "Ctrl+L focuses the composer")
+              (setf focused nil)
+              (desktop-shell-tests--check
+               (not (desktop-shell-tests--emit-key
+                     controller :key-value #x61 :key-code 0 :state 0))
+               "an unrelated key passes through the shortcut controller")
+              (desktop-shell-tests--check
+               (not focused)
+               "an unrelated key does not focus the composer")
+              (desktop-shell-tests--check
+               (not (desktop-shell-tests--emit-key
+                     controller :key-value #x6c :key-code 0
+                                :state (logior
+                                        gdk:+modifier-type-control-mask+
+                                        gdk:+modifier-type-alt-mask+)))
+               "Ctrl+Alt+L is not consumed"))))
+         (desktop-shell--install-composer-help shell)
+         (desktop-shell-tests--check
+          (eql 1 (desktop-shell-tests--count-by-name widget "desktop-composer-help"))
+          "repeated installation keeps one composer help")
+         (desktop-shell-tests--check
+          (eql 1 (length (desktop-shell-tests--controllers view-widget)))
+          "repeated installation keeps one shortcut controller")))))
+  nil)
+
+(-> test-desktop-shell-registry-teardown () null)
+(defun test-desktop-shell-registry-teardown ()
+  "Every registered shell drops its pointer entry on unrealize."
+  (let ((subscription (desktop-shell-tests--subscription)))
+    (desktop-shell-tests--with-shell
+     subscription
+     (lambda (shell)
+       (let ((widget (desktop-shell-widget shell)))
+         (desktop-shell-tests--check
+          (eq shell
+              (gethash (desktop-shell-tests--pointer-key widget)
+                       *desktop-shell-registry*))
+          "a full shell registers its pointer entry")
+         (desktop-shell-tests--emit-signal widget "unrealize")
+         (desktop-shell-tests--check
+          (null (gethash (desktop-shell-tests--pointer-key widget)
+                         *desktop-shell-registry*))
+          "unrealize removes a full shell entry"))
+       (let* ((bare        (desktop-shell-create))
+              (bare-widget (desktop-shell-widget bare)))
+         (desktop-shell-tests--check
+          (eq bare
+              (gethash (desktop-shell-tests--pointer-key bare-widget)
+                       *desktop-shell-registry*))
+          "a shell without a view still registers its pointer entry")
+         (desktop-shell-tests--emit-signal bare-widget "unrealize")
+         (desktop-shell-tests--check
+          (null (gethash (desktop-shell-tests--pointer-key bare-widget)
+                         *desktop-shell-registry*))
+          "unrealize removes a shell without a view or capabilities button"))
+       (let* ((synthetic-widget (gtk:make-box
+                                 :orientation gtk:+orientation-vertical+
+                                 :spacing     0))
+              (header           (gtk:make-box
+                                 :orientation gtk:+orientation-horizontal+
+                                 :spacing     8))
+              (view             (desktop-conversation-view-create subscription))
+              (existing         (gtk:make-button :label "Capabilities")))
+         (setf (gtk:widget-name synthetic-widget) "desktop-shell"
+               (gtk:widget-name header) "desktop-shell-header"
+               (gtk:widget-name existing) "desktop-capabilities-button")
+         (gtk:box-append header existing)
+         (gtk:box-append synthetic-widget header)
+         (gtk:box-append synthetic-widget
+                         (desktop-conversation-view-widget view))
+         (let ((synthetic (%make-desktop-shell
+                           :widget            synthetic-widget
+                           :conversation-view view)))
+           (desktop-shell--install-capabilities synthetic)
+           (desktop-shell-tests--check
+            (eq synthetic
+                (gethash (desktop-shell-tests--pointer-key synthetic-widget)
+                         *desktop-shell-registry*))
+            "a pre-existing capabilities button still registers the shell")
+           (desktop-shell-tests--emit-signal synthetic-widget "unrealize")
+           (desktop-shell-tests--check
+            (null (gethash (desktop-shell-tests--pointer-key synthetic-widget)
+                           *desktop-shell-registry*))
+            "a pre-existing capabilities button does not strand the registry entry"))))))
   nil)

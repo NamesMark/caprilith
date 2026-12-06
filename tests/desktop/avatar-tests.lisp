@@ -158,11 +158,11 @@
            (equal (list +desktop-avatar-size+ +desktop-avatar-size+)
                   (multiple-value-list
                    (gtk:widget-size-request (desktop-avatar-widget avatar))))
-           "the avatar requests its 280 by 280 drawing area")
+           "the avatar requests its 420 by 420 drawing area")
        (desktop-avatar-destroy avatar)))
    :reduced-motion-p nil)
-  (test-assert (eql +desktop-avatar-size+ 280)
-               "the avatar drawing area is 280 pixels square")
+  (test-assert (eql +desktop-avatar-size+ 420)
+               "the avatar drawing area is 420 pixels square")
   (test-assert (eql +desktop-avatar-animation-interval-ms+ 33)
                "the avatar advances every 33 milliseconds")
   nil)
@@ -294,7 +294,7 @@
 
 (-> test-desktop-avatar-visual-states () null)
 (defun test-desktop-avatar-visual-states ()
-  "All six states render cleanly at 280 and the four animated states differ."
+  "All six states render cleanly at 420 and the four animated states differ."
   (let ((frames     (make-hash-table :test #'eq))
         (clean-p    t)
         (clipping-p nil))
@@ -321,9 +321,9 @@
                  (%desktop-avatar-tests-context-destroy context)))
           (%desktop-avatar-tests-surface-destroy surface))))
     (test-assert clean-p
-                 "every avatar state renders at 280 by 280 without a Cairo error")
+                 "every avatar state renders at 420 by 420 without a Cairo error")
     (test-assert (not clipping-p)
-                 "every avatar state stays fully inside its 280 pixel stage")
+                 "every avatar state stays fully inside its 420 pixel stage")
     (let ((states '(:idle :thinking :acting :waiting)))
       (loop for tail on states
             for left = (first tail)

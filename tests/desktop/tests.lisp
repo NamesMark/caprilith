@@ -83,6 +83,12 @@
     test-desktop-shell-chat-first
     test-desktop-shell-narrow-window
     test-desktop-shell-narrow-disconnected
+    test-desktop-shell-integrated-controls
+    test-desktop-shell-compact-window
+    test-desktop-shell-reading-width
+    test-desktop-shell-focus-sync
+    test-desktop-shell-composer-help
+    test-desktop-shell-registry-teardown
     test-desktop-shell-approval-in-chat
     test-desktop-shell-approval-scrolls-into-view
     test-desktop-capri-sprite-clips

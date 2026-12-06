@@ -28,7 +28,7 @@
 
 (-> desktop-application-tests--avatar-states-draw-p () boolean)
 (defun desktop-application-tests--avatar-states-draw-p ()
-  "Draw every avatar state at 280 by 280 and report whether Cairo stayed clean."
+  "Draw every avatar state at 420 by 420 and report whether Cairo stayed clean."
   (let ((surface (%desktop-application-tests-surface-create
                   0 +desktop-avatar-size+ +desktop-avatar-size+)))
     (unwind-protect
@@ -59,7 +59,15 @@
                  "the window role uses the dark window token")
     (dolist (token '("#f7f3fb" "#fffdfe" "#fbf8fe" "#2b2538" "#7b63c9"))
       (test-assert (not (search token css))
-                   (format nil "the theme does not keep light token ~A" token))))
+                   (format nil "the theme does not keep light token ~A" token)))
+    (dolist (token '("rgba(16, 19, 31, 0.06)" "#desktop-shell-header"
+                     "#desktop-companion-stage"
+                     "#desktop-capability-list" "#desktop-capability-run"
+                     "#desktop-operations-tabs tab:checked" "#b4a7ff"))
+      (test-assert (search token css)
+                   (format nil "the selected theme styles ~A" token)))
+    (test-assert (search "#desktop-conversation-view.chat-focused" css)
+                 "the selected theme styles the focused reading surface"))
   nil)
 
 (-> desktop-application-smoke-test () null)
@@ -92,13 +100,13 @@
     (test-assert (getf observed :visible) "the smoke window is visible")
     (test-assert (getf observed :normal) "the smoke window is an ordinary GtkWindow")
     (test-assert (getf observed :resizable) "the smoke window is resizable")
-    (test-assert (equal (getf observed :default-size) '(980 720))
-                 "the smoke window defaults to 980 by 720 pixels")
+    (test-assert (equal (getf observed :default-size) '(760 860))
+                 "the mapped shell restores its 760 by 860 compact size")
     (test-assert (getf observed :theme) "the application installs its visual theme")
     (test-assert (eql (getf observed :theme-installs) 1)
                  "repeated theme installation keeps exactly one provider")
     (test-assert (getf observed :drawing)
-                 "every avatar state draws at 280 by 280 without a Cairo error")
+                 "every avatar state draws at 420 by 420 without a Cairo error")
     (test-assert (eql (getf observed :windows) 1)
                  "the application manages exactly one window")
     nil))

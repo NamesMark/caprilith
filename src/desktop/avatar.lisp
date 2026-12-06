@@ -2,7 +2,7 @@
 
 ;;;; -- Desktop Activity Avatar --
 
-(defparameter +desktop-avatar-size+ 280
+(defparameter +desktop-avatar-size+ 420
   "The square request size of the avatar drawing area in pixels.")
 
 (defparameter +desktop-avatar-animation-interval-ms+ +desktop-capri-tick-ms+
