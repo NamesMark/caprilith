@@ -368,7 +368,7 @@ windows immediately; a deferred test closes them from its own later callback."
           (<= (gtk:widget-width window) 640)
           "the disconnected window keeps its 640 pixel allocation")
          (desktop-shell-tests--check
-          (equal "The world is unavailable. Your draft is kept locally."
+          (equal "Offline, draft kept"
                  (gtk:label-label status))
           "the disconnected status keeps its full text")
          (desktop-shell-tests--check

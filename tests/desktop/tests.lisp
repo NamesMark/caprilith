@@ -67,6 +67,12 @@
     test-desktop-capture-startup-stale-cleanup
     test-desktop-capture-no-background-calls
     test-desktop-conversation-render-cache
+    test-desktop-chat-follow-manual-scroll
+    test-desktop-chat-follow-teardown
+    test-desktop-chat-activity
+    test-desktop-chat-unread-feedback
+    test-desktop-chat-copy-message
+    test-desktop-chat-focus-shortcut
     test-desktop-conversation-streaming-cleared
     test-desktop-composer-new-chat-button
     test-desktop-conversation-channels-toggle

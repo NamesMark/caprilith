@@ -311,6 +311,109 @@
            "")))
       (if (stringp message) message "")))
 
+(-> desktop-chat-message-text (t) string)
+(defun desktop-chat-message-text (message)
+  "Return a message's plain text, without role labels or attachment summaries."
+  (cond
+    ((stringp message)
+     message)
+    ((listp message)
+     (let* ((properties (if (evenp (length message)) message (rest message)))
+            (text (or (getf properties :text) (getf properties :content))))
+       (if (stringp text) text "")))
+    (t
+     "")))
+
+(-> desktop-conversation-view--make-message-label (t) t)
+(defun desktop-conversation-view--make-message-label (message)
+  "Create a selectable, left-aligned message that wraps words and long tokens."
+  (let ((label
+          (gtk:make-label :str (desktop-conversation-view--message-label message))))
+    (setf (gtk:label-wrap-p label) t
+          (gtk:label-wrap-mode label) 2
+          (gtk:label-max-width-chars label) 88
+          (gtk:label-xalign label) 0.0
+          (gtk:label-selectable-p label) t
+          (gtk:widget-halign label) gtk:+align-fill+
+          (gtk:widget-hexpand-p label) t)
+    label))
+
+(-> desktop-chat--write-clipboard (t string) null)
+(defun desktop-chat--write-clipboard (widget text)
+  "Copy TEXT through WIDGET's regular system clipboard."
+  (gdk:clipboard-set (gtk:widget-clipboard widget) text)
+  nil)
+
+(-> desktop-chat-copy-message
+    (t string &key (:write-function function) (:schedule-function function))
+    boolean)
+(defun desktop-chat-copy-message
+    (button text
+     &key (write-function #'desktop-chat--write-clipboard)
+       (schedule-function #'gtk:timeout-add))
+  "Copy TEXT on an explicit click, showing transient success or failure feedback."
+  (block desktop-chat-copy-message
+    (let ((button (desktop-widget-as button "Button")) (copied-p nil))
+      (handler-case
+          (progn
+            (funcall write-function button text)
+            (setf copied-p t
+                  (gtk:button-label button) "Copied"
+                  (gtk:widget-tooltip-text button) "Message copied"))
+        (error nil
+               (setf (gtk:button-label button) "Retry copy"
+                     (gtk:widget-tooltip-text button)
+                     "Clipboard unavailable. Select the message text to copy it.")))
+      (handler-case
+          (funcall schedule-function 2000
+                   (lambda ()
+                     (handler-case
+                         (setf (gtk:button-label button) "Copy"
+                               (gtk:widget-tooltip-text button) "Copy message text")
+                       (error nil nil))
+                     nil))
+        (error nil nil))
+      (if copied-p
+          t
+          nil))))
+
+(-> desktop-chat-message-row (t) t)
+(defun desktop-chat-message-row (message)
+  "Build a wrapping, selectable message with an explicit plain-text Copy action."
+  (let ((row (gtk:make-box :orientation gtk:+orientation-horizontal+ :spacing 8))
+        (label (desktop-conversation-view--make-message-label message))
+        (button (gtk:make-button :label "Copy"))
+        (text (desktop-chat-message-text message)))
+    (setf (gtk:widget-name row) "desktop-message-row"
+          (gtk:widget-name button) "desktop-message-copy"
+          (gtk:widget-valign button) gtk:+align-start+
+          (gtk:widget-sensitive-p button) (plusp (length text))
+          (gtk:widget-tooltip-text button)
+          (if (plusp (length text)) "Copy message text" "No text to copy")
+          (gtk:widget-margin-top row) 4
+          (gtk:widget-margin-bottom row) 4)
+    (gtk:widget-add-css-class button "flat")
+    (gtk:connect button "clicked"
+                 (lambda (clicked)
+                   (desktop-chat-copy-message clicked text)))
+    (gtk:box-append row label)
+    (gtk:box-append row button)
+    row))
+
+(-> desktop-chat-focus-shortcut-p (t t) boolean)
+(defun desktop-chat-focus-shortcut-p (key-value modifiers)
+  "Recognize Ctrl+L while allowing lock and Shift bits but excluding Alt and Super."
+  (let ((mask (logior gdk:+modifier-type-control-mask+
+                      gdk:+modifier-type-alt-mask+
+                      gdk:+modifier-type-super-mask+
+                      gdk:+modifier-type-hyper-mask+
+                      gdk:+modifier-type-meta-mask+)))
+    (if (and (member key-value '(#x6c #x4c))
+             (= (logand (or modifiers 0) mask)
+                gdk:+modifier-type-control-mask+))
+        t
+        nil)))
+
 (-> desktop-conversation-view--history-at-end-p (desktop-conversation-view) boolean)
 (defun desktop-conversation-view--history-at-end-p (view)
   "Return whether VIEW's history has no unread content below the viewport."
@@ -323,91 +426,219 @@
                                (gtk:adjustment-page-size adjustment)))))
           (>= value (- end 1.0d0))))))
 
-(-> desktop-conversation-view--disconnect-scroll-handler (desktop-conversation-view) null)
-(defun desktop-conversation-view--disconnect-scroll-handler (view)
-  "Drop VIEW's pending post-layout scroll listener."
-  (let* ((scroll     (desktop-conversation-view-history-scroll view))
-         (adjustment (gtk:scrolled-window-vadjustment scroll))
-         (handler    (desktop-conversation-view-scroll-handler view)))
-    (when (and adjustment handler
-               (gobject:signal-handler-is-connected adjustment handler))
-      (gobject:signal-handler-disconnect adjustment handler))
-    (setf (desktop-conversation-view-scroll-handler view) nil))
+(defstruct desktop-chat-follow
+  "Per-view scroll intent, independent of temporary layout geometry."
+  adjustment
+  widget
+  changed-handler
+  value-handler
+  close-handler
+  (following-p t)
+  (updating-p nil))
+
+(defvar *desktop-chat-follow-states*
+  (make-hash-table :test #'eq)
+  "Scroll intent and signal ownership for each live conversation view.")
+
+(defvar *desktop-chat-unread*
+  (make-hash-table :test #'eq)
+  "Views with unread message updates while automatic following is paused.")
+
+(-> desktop-chat-follow--push-end (desktop-chat-follow) null)
+(defun desktop-chat-follow--push-end (state)
+  "Move STATE to the current end without interpreting the move as user input."
+  (let ((adjustment (desktop-chat-follow-adjustment state)))
+    (setf (desktop-chat-follow-updating-p state) t)
+    (unwind-protect
+         (setf (gtk:adjustment-value adjustment)
+               (coerce
+                (max 0
+                     (- (gtk:adjustment-upper adjustment)
+                        (gtk:adjustment-page-size adjustment)))
+                'double-float))
+      (setf (desktop-chat-follow-updating-p state) nil)))
   nil)
+
+(-> desktop-chat-follow-install (desktop-conversation-view) desktop-chat-follow)
+(defun desktop-chat-follow-install (view)
+  "Track manual scrolling and follow every geometry change until the reader moves up."
+  (or (gethash view *desktop-chat-follow-states*)
+      (progn
+        (desktop-conversation-view--disconnect-scroll-handler view)
+        (let* ((adjustment
+                 (gtk:scrolled-window-vadjustment
+                  (desktop-conversation-view-history-scroll view)))
+               (widget (desktop-conversation-view-widget view))
+               (state
+                 (make-desktop-chat-follow :adjustment adjustment :widget widget)))
+          (setf (gethash view *desktop-chat-follow-states*) state)
+          (setf (desktop-chat-follow-changed-handler state)
+                (gtk:connect adjustment "changed"
+                             (lambda (changed)
+                               (declare (ignore changed))
+                               (when (desktop-chat-follow-following-p state)
+                                 (desktop-chat-follow--push-end state)))))
+          (setf (desktop-chat-follow-value-handler state)
+                (gtk:connect adjustment "value-changed"
+                             (lambda (changed)
+                               (unless (desktop-chat-follow-updating-p state)
+                                 (setf (desktop-chat-follow-following-p state)
+                                       (>= (gtk:adjustment-value changed)
+                                           (-
+                                            (max 0
+                                                 (-
+                                                  (gtk:adjustment-upper changed)
+                                                  (gtk:adjustment-page-size changed)))
+                                            1.0d0)))))))
+          (when widget
+            (setf (desktop-chat-follow-close-handler state)
+                  (gtk:connect widget "unrealize"
+                               (lambda (closed)
+                                 (declare (ignore closed))
+                                 (desktop-conversation-view--disconnect-scroll-handler
+                                  view)))))
+          state))))
 
 (-> desktop-conversation-view--scroll-history-to-end
     (desktop-conversation-view &key (:force boolean)) null)
 (defun desktop-conversation-view--scroll-history-to-end (view &key force)
-  "Scroll history to its end when FORCE or the view was already at its end.
-
-A layout change after the request keeps the newest content in view. The
-listener is one shot so later streaming never overrides a reader who moved up."
-  (when (or force (desktop-conversation-view--history-at-end-p view))
-    (let* ((scroll     (desktop-conversation-view-history-scroll view))
-           (adjustment (gtk:scrolled-window-vadjustment scroll)))
-      (when adjustment
-        (flet ((scroll-to-end ()
-                 (setf (gtk:adjustment-value adjustment)
-                       (coerce (max 0 (- (gtk:adjustment-upper adjustment)
-                                         (gtk:adjustment-page-size adjustment)))
-                               'double-float))
-                 nil))
-          (let ((requested nil))
-            (scroll-to-end)
-            (setf requested (gtk:adjustment-value adjustment))
-            (unless (desktop-conversation-view-scroll-handler view)
-              (let ((handler nil))
-                (setf handler
-                      (gtk:connect
-                       adjustment "changed"
-                       (lambda (changed-adjustment)
-                         (declare (ignore changed-adjustment))
-                         (when (= requested (gtk:adjustment-value adjustment))
-                           (scroll-to-end))
-                         (gobject:signal-handler-disconnect adjustment handler)
-                         (setf (desktop-conversation-view-scroll-handler view) nil)
-                         nil)))
-                (setf (desktop-conversation-view-scroll-handler view) handler)
-                (gtk:timeout-add
-                 500
-                 (lambda ()
-                   (when (eq handler
-                             (desktop-conversation-view-scroll-handler view))
-                     (desktop-conversation-view--disconnect-scroll-handler view))
-                   nil)))))))))
+  "Follow all subsequent geometry changes, unless the reader scrolls away."
+  (let ((state (desktop-chat-follow-install view)))
+    (when (or force (desktop-chat-follow-following-p state))
+      (setf (desktop-chat-follow-following-p state) t)
+      (desktop-chat-follow--push-end state)))
   nil)
+
+(-> desktop-chat-following-p (desktop-conversation-view) boolean)
+(defun desktop-chat-following-p (view)
+  "Return whether VIEW follows the latest content, including a fresh view."
+  (let ((state (gethash view *desktop-chat-follow-states*)))
+    (if state
+        (not (null (desktop-chat-follow-following-p state)))
+        t)))
+
+(-> desktop-conversation-view--disconnect-scroll-handler (desktop-conversation-view) null)
+(defun desktop-conversation-view--disconnect-scroll-handler (view)
+  "Release all owned scroll signals before switching or closing VIEW."
+  (block desktop-conversation-view--disconnect-scroll-handler
+    (let ((state (gethash view *desktop-chat-follow-states*)))
+      (when state
+        (let ((adjustment (desktop-chat-follow-adjustment state)))
+          (dolist
+              (handler
+               (list (desktop-chat-follow-changed-handler state)
+                     (desktop-chat-follow-value-handler state)))
+            (when
+                (and handler
+                     (gobject:signal-handler-is-connected adjustment handler))
+              (gobject:signal-handler-disconnect adjustment handler))))
+        (let ((widget (desktop-chat-follow-widget state))
+              (handler (desktop-chat-follow-close-handler state)))
+          (when
+              (and widget handler
+                   (gobject:signal-handler-is-connected widget handler))
+            (gobject:signal-handler-disconnect widget handler)))
+        (remhash view *desktop-chat-follow-states*)))
+    (let* ((scroll (desktop-conversation-view-history-scroll view))
+           (adjustment (gtk:scrolled-window-vadjustment scroll))
+           (handler (desktop-conversation-view-scroll-handler view)))
+      (when
+          (and adjustment handler
+               (gobject:signal-handler-is-connected adjustment handler))
+        (gobject:signal-handler-disconnect adjustment handler))
+      (setf (desktop-conversation-view-scroll-handler view) nil))
+    (progn (remhash view *desktop-chat-unread*) nil)))
 
 (-> desktop-conversation-view--render-messages
     (desktop-conversation-view list &key (:scroll-p boolean)) null)
 (defun desktop-conversation-view--render-messages (view state &key (scroll-p t))
-  "Rebuild the history rows when STATE's messages changed."
-  (let ((signature (getf state :messages)))
-    (unless (equal signature (desktop-conversation-view-last-history view))
-      (setf (desktop-conversation-view-last-history view) signature)
-      (let ((history-list (desktop-conversation-view-history-list view)))
-        (gtk:list-box-remove-all history-list)
-        (dolist (message (getf state :messages))
-          (gtk:list-box-append
-           history-list
-           (gtk:make-label
-            :str (desktop-conversation-view--message-label message))))
-        (desktop-conversation-view--scroll-history-to-end view :force scroll-p))))
+  "Build changed rows before replacing history and track unread updates."
+  (block desktop-conversation-view--render-messages
+    (let ((signature (getf state :messages)))
+      (unless (equal signature (desktop-conversation-view-last-history view))
+        (let ((history (desktop-conversation-view-history-list view))
+              (labels (mapcar #'desktop-chat-message-row signature)))
+          (gtk:list-box-remove-all history)
+          (dolist (label labels) (gtk:list-box-append history label))
+          (setf (desktop-conversation-view-last-history view) signature)
+          (unless (desktop-chat-following-p view)
+            (setf (gethash view *desktop-chat-unread*) t))
+          (desktop-conversation-view--scroll-history-to-end view :force
+                                                            scroll-p)
+          (desktop-chat-feedback-update view))))
+    nil))
+
+(-> desktop-chat-activity (list) keyword)
+(defun desktop-chat-activity (state)
+  "Classify current connection, approval and turn activity for the chat toolbar."
+  (cond ((eq (getf state :connection-state) :disconnected) :offline)
+        ((not (eq (getf state :connection-state) :ready)) :connecting)
+        ((getf state :pending-approval) :approval)
+        ((member (getf state :status) '(:cancelling :stopping)) :stopping)
+        ((and (desktop-conversation-view--busy-p state)
+              (plusp (length (getf state :streaming-text))))
+         :replying)
+        ((desktop-conversation-view--busy-p state) :working) (t :ready)))
+
+(-> desktop-chat-feedback-update (desktop-conversation-view) null)
+(defun desktop-chat-feedback-update (view)
+  "Update Latest without moving the viewport or consuming unread content."
+  (let* ((widget (desktop-conversation-view-widget view))
+         (button
+           (and widget
+                (desktop-widget-find-by-name widget "desktop-latest-button")))
+         (following-p (desktop-chat-following-p view)))
+    (when following-p (remhash view *desktop-chat-unread*))
+    (when button
+      (let* ((unread-p (not (null (gethash view *desktop-chat-unread*))))
+             (label
+               (if unread-p
+                   "New messages"
+                   "Latest")))
+        (setf (gtk:button-label (desktop-widget-as button "Button")) label
+              (gtk:widget-sensitive-p button) (not following-p)
+              (gtk:widget-tooltip-text button)
+              (if following-p
+                  "Showing the newest messages"
+                  "Jump to the newest messages"))
+        (if unread-p
+            (gtk:widget-add-css-class button "suggested-action")
+            (gtk:widget-remove-css-class button "suggested-action")))))
   nil)
 
 (-> desktop-conversation-view--render-status (desktop-conversation-view list) null)
 (defun desktop-conversation-view--render-status (view state)
-  "Update the status line from STATE's connection and status."
-  (let ((connection (getf state :connection-state))
-        (status     (getf state :status)))
-    (desktop-conversation-view--set-status
-     view
-     (cond
-       ((eq connection :disconnected)
-        "The world is unavailable. Your draft is kept locally.")
-       ((keywordp status)
-        (string-capitalize (symbol-name status)))
-       (t
-        "Ready"))))
+  "Show readable activity and unread feedback instead of transport event names."
+  (let* ((activity (desktop-chat-activity state))
+         (widget (desktop-conversation-view-widget view))
+         (spinner
+           (and widget
+                (desktop-widget-as
+                 (desktop-widget-find-by-name widget "desktop-chat-spinner")
+                 "Spinner")))
+         (running-p
+           (not
+            (null
+             (member activity '(:connecting :working :replying :stopping))))))
+    (desktop-conversation-view--set-status view
+                                           (case activity
+                                             (:offline "Offline, draft kept")
+                                             (:connecting "Connecting...")
+                                             (:approval "Needs approval")
+                                             (:stopping "Stopping...")
+                                             (:replying "Replying...")
+                                             (:working "Working...")
+                                             (otherwise "Ready")))
+    (when spinner
+      (setf (gtk:widget-visible-p spinner) running-p)
+      (if running-p
+          (gtk:spinner-start spinner)
+          (gtk:spinner-stop spinner)))
+    (when
+        (and (not (desktop-chat-following-p view))
+             (plusp (length (getf state :streaming-text))))
+      (setf (gethash view *desktop-chat-unread*) t))
+    (desktop-chat-feedback-update view))
   nil)
 
 (-> desktop-conversation-view-set-avatar (desktop-conversation-view t) null)

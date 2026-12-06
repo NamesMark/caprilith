@@ -90,6 +90,39 @@
    (:pointer (gobject:object-pointer button) :string "clicked"))
   nil)
 
+(-> desktop-conversation-tests--gtk-getter-boolean (t string) boolean)
+(defun desktop-conversation-tests--gtk-getter-boolean (widget function)
+  "Call WIDGET's boolean C getter FUNCTION."
+  (cffi:foreign-funcall-pointer (cffi:foreign-symbol-pointer function)
+                                ()
+                                :pointer (gobject:object-pointer widget)
+                                :boolean))
+
+(-> desktop-conversation-tests--gtk-getter-integer (t string) integer)
+(defun desktop-conversation-tests--gtk-getter-integer (widget function)
+  "Call WIDGET's integer C getter FUNCTION."
+  (cffi:foreign-funcall-pointer (cffi:foreign-symbol-pointer function)
+                                ()
+                                :pointer (gobject:object-pointer widget)
+                                :int))
+
+(-> desktop-conversation-tests--gtk-getter-double (t string) double-float)
+(defun desktop-conversation-tests--gtk-getter-double (widget function)
+  "Call WIDGET's double C getter FUNCTION."
+  (cffi:foreign-funcall-pointer (cffi:foreign-symbol-pointer function)
+                                ()
+                                :pointer (gobject:object-pointer widget)
+                                :double))
+
+(-> desktop-conversation-tests--button-label (t) (option string))
+(defun desktop-conversation-tests--button-label (button)
+  "Return BUTTON's visible label text."
+  (cffi:foreign-funcall-pointer
+   (cffi:foreign-symbol-pointer "gtk_button_get_label")
+   ()
+   :pointer (gobject:object-pointer button)
+   :string))
+
 (-> desktop-conversation-tests--same-widget-p (t t) boolean)
 (defun desktop-conversation-tests--same-widget-p (left right)
   "Return whether LEFT and RIGHT wrap the same GTK object."
@@ -104,6 +137,359 @@
     (loop for index from 0
           while (gtk:list-box-get-row-at-index history index)
           count t)))
+
+(-> desktop-conversation-tests--adjustment (desktop-conversation-view) t)
+(defun desktop-conversation-tests--adjustment (view)
+  "Return VIEW's history vertical adjustment."
+  (gtk:scrolled-window-vadjustment
+   (desktop-conversation-view-history-scroll view)))
+
+(-> desktop-conversation-tests--install-latest-button
+    (desktop-conversation-view) t)
+(defun desktop-conversation-tests--install-latest-button (view)
+  "Add the named Latest control a shell installs and return it."
+  (let ((button (gtk:make-button :label "Latest")))
+    (setf (gtk:widget-name button) "desktop-latest-button")
+    (gtk:box-append (desktop-conversation-view-navigation view) button)
+    button))
+
+(-> desktop-conversation-tests--history-message-row (t integer) t)
+(defun desktop-conversation-tests--history-message-row (history index)
+  "Return HISTORY's named message row at INDEX, unwrapping its list-box row."
+  (let* ((row (gtk:list-box-get-row-at-index history index))
+         (box (and row
+                   (if (equal "desktop-message-row" (gtk:widget-name row))
+                       row
+                       (gtk:widget-first-child row)))))
+    (and box (equal "desktop-message-row" (gtk:widget-name box)) box)))
+
+(-> desktop-conversation-tests--history-label (t integer) t)
+(defun desktop-conversation-tests--history-label (history index)
+  "Return the message label inside HISTORY's row at INDEX."
+  (let ((row (desktop-conversation-tests--history-message-row history index)))
+    (and row (gtk:widget-first-child row))))
+
+(-> test-desktop-chat-follow-manual-scroll () null)
+(defun test-desktop-chat-follow-manual-scroll ()
+  "Geometry changes follow at the end; scrolling up pauses; forcing resumes."
+  (let ((subscription
+          (desktop-conversation-tests--subscription
+           :snapshot '(:messages ((:role :user :text "one")
+                                 (:role :assistant :text "two"))))))
+    (desktop-conversation-tests--with-view
+     subscription
+     (lambda (view)
+       (let ((adjustment (desktop-conversation-tests--adjustment view)))
+         (setf (gtk:adjustment-page-size adjustment) 100.0d0
+               (gtk:adjustment-upper adjustment) 400.0d0)
+         (desktop-chat-follow-install view)
+         (desktop-conversation-view--scroll-history-to-end view :force t)
+         (desktop-conversation-tests--check
+          (desktop-chat-following-p view)
+          "a fresh view follows its history")
+         (desktop-conversation-tests--check
+          (= 300.0d0 (gtk:adjustment-value adjustment))
+          "a fresh view sits at the history end")
+         (setf (gtk:adjustment-upper adjustment) 600.0d0)
+         (desktop-conversation-tests--check
+          (= 500.0d0 (gtk:adjustment-value adjustment))
+          "a geometry change follows to the new end")
+         (desktop-conversation-tests--check
+          (desktop-chat-following-p view)
+          "following survives a geometry change")
+         (setf (gtk:adjustment-value adjustment) 150.0d0)
+         (desktop-conversation-tests--check
+          (not (desktop-chat-following-p view))
+          "scrolling up clears following")
+         (setf (gtk:adjustment-upper adjustment) 800.0d0)
+         (desktop-conversation-tests--check
+          (= 150.0d0 (gtk:adjustment-value adjustment))
+          "a paused viewport keeps its position across geometry changes")
+         (desktop-conversation-view--scroll-history-to-end view :force t)
+         (desktop-conversation-tests--check
+          (desktop-chat-following-p view)
+          "forced Latest scrolling resumes following")
+         (desktop-conversation-tests--check
+          (= 700.0d0 (gtk:adjustment-value adjustment))
+          "forced Latest scrolling reaches the end")
+         (desktop-conversation-view--disconnect-scroll-handler view)))))
+  nil)
+
+(-> test-desktop-chat-follow-teardown () null)
+(defun test-desktop-chat-follow-teardown ()
+  "Teardown releases owned handlers and state but keeps foreign handlers."
+  (let ((subscription (desktop-conversation-tests--subscription)))
+    (desktop-conversation-tests--with-view
+     subscription
+     (lambda (view)
+       (let* ((adjustment (desktop-conversation-tests--adjustment view))
+              (widget     (desktop-conversation-view-widget view))
+              (state      (desktop-chat-follow-install view))
+              (legacy     (gtk:connect adjustment "changed"
+                                       (lambda (changed)
+                                         (declare (ignore changed))
+                                         nil)))
+              (foreign    (gtk:connect adjustment "changed"
+                                       (lambda (changed)
+                                         (declare (ignore changed))
+                                         nil))))
+         (setf (desktop-conversation-view-scroll-handler view) legacy
+               (gethash view *desktop-chat-unread*) t)
+         (desktop-conversation-view--disconnect-scroll-handler view)
+         (desktop-conversation-tests--check
+          (not (gobject:signal-handler-is-connected
+                adjustment
+                (desktop-chat-follow-changed-handler state)))
+          "teardown disconnects the geometry handler")
+         (desktop-conversation-tests--check
+          (not (gobject:signal-handler-is-connected
+                adjustment
+                (desktop-chat-follow-value-handler state)))
+          "teardown disconnects the manual-scroll handler")
+         (desktop-conversation-tests--check
+          (not (gobject:signal-handler-is-connected
+                widget
+                (desktop-chat-follow-close-handler state)))
+          "teardown disconnects the close handler")
+         (desktop-conversation-tests--check
+          (not (gobject:signal-handler-is-connected adjustment legacy))
+          "teardown disconnects a legacy scroll handler")
+         (desktop-conversation-tests--check
+          (gobject:signal-handler-is-connected adjustment foreign)
+          "teardown leaves foreign handlers alone")
+         (desktop-conversation-tests--check
+          (null (gethash view *desktop-chat-follow-states*))
+          "teardown forgets the view's follow state")
+         (desktop-conversation-tests--check
+          (null (gethash view *desktop-chat-unread*))
+          "teardown forgets the view's unread state")
+         (desktop-conversation-tests--check
+          (null (desktop-conversation-view-scroll-handler view))
+          "teardown clears the legacy handler slot")
+         (gobject:signal-handler-disconnect adjustment foreign)))))
+  nil)
+
+(-> test-desktop-chat-activity () null)
+(defun test-desktop-chat-activity ()
+  "Readable activity maps connection, approval, stop, and turn states."
+  (dolist (entry
+           (list (cons '(:connection-state :disconnected) :offline)
+                 (cons '(:connection-state :connecting) :connecting)
+                 (cons '(:connection-state :ready :pending-approval
+                         (:id "approval"))
+                       :approval)
+                 (cons '(:connection-state :ready :status :cancelling) :stopping)
+                 (cons '(:connection-state :ready :status :stopping) :stopping)
+                 (cons '(:connection-state :ready :status :working
+                         :streaming-text "partial")
+                       :replying)
+                 (cons '(:connection-state :ready :status :working) :working)
+                 (cons '(:connection-state :ready) :ready)))
+    (test-assert (eq (rest entry) (desktop-chat-activity (first entry)))
+                 (format nil "~S classifies as ~S" (first entry) (rest entry))))
+  nil)
+
+(-> test-desktop-chat-unread-feedback () null)
+(defun test-desktop-chat-unread-feedback ()
+  "Paused renders mark unread and Latest clears it without stealing the viewport."
+  (let ((subscription
+          (desktop-conversation-tests--subscription
+           :snapshot '(:messages ((:role :user :text "one"))))))
+    (desktop-conversation-tests--with-view
+     subscription
+     (lambda (view)
+       (let* ((projection (desktop-conversation-view-projection view))
+              (adjustment (desktop-conversation-tests--adjustment view))
+              (button     (desktop-conversation-tests--install-latest-button
+                           view)))
+         (setf (gtk:adjustment-page-size adjustment) 100.0d0
+               (gtk:adjustment-upper adjustment) 400.0d0)
+         (desktop-chat-follow-install view)
+         (desktop-conversation-view--scroll-history-to-end view :force t)
+         (desktop-chat-feedback-update view)
+         (desktop-conversation-tests--check
+          (equal "Latest" (desktop-conversation-tests--button-label button))
+          "a following view shows Latest")
+         (desktop-conversation-tests--check
+          (null (gethash view *desktop-chat-unread*))
+          "a following view has no unread state")
+         (setf (gtk:adjustment-value adjustment) 0.0d0)
+         (desktop-conversation-tests--check
+          (not (desktop-chat-following-p view))
+          "an upward move pauses following")
+         (desktop-projection-reset
+          projection
+          (list :sequence 2
+                :messages '((:role :user :text "one")
+                            (:role :assistant :text "two"))))
+         (desktop-conversation-view--render view)
+         (desktop-conversation-tests--check
+          (= 0.0d0 (gtk:adjustment-value adjustment))
+          "a paused render does not move the viewport")
+         (desktop-conversation-tests--check
+          (gethash view *desktop-chat-unread*)
+          "a paused render marks unread content")
+         (desktop-conversation-tests--check
+          (equal "New messages" (desktop-conversation-tests--button-label button))
+          "a paused view exposes New messages")
+         (desktop-conversation-view--scroll-history-to-end view :force t)
+         (desktop-chat-feedback-update view)
+         (desktop-conversation-tests--check
+          (null (gethash view *desktop-chat-unread*))
+          "Latest clears unread state")
+         (desktop-conversation-tests--check
+          (equal "Latest" (desktop-conversation-tests--button-label button))
+          "Latest restores the ordinary label")
+         (desktop-projection-reset
+          projection
+          (list :sequence 3
+                :messages '((:role :user :text "one")
+                            (:role :assistant :text "two")
+                            (:role :assistant :text "three"))))
+         (desktop-conversation-view--render view)
+         (desktop-conversation-tests--check
+          (null (gethash view *desktop-chat-unread*))
+          "a following render creates no unread state")
+         (desktop-conversation-view--disconnect-scroll-handler view)))))
+  nil)
+
+(-> test-desktop-chat-copy-message () null)
+(defun test-desktop-chat-copy-message ()
+  "Copy transfers plain text through an explicit writer and tolerates failure."
+  (test-assert (equal "hello" (desktop-chat-message-text "hello"))
+               "a string message is already plain text")
+  (test-assert
+   (equal "hello"
+          (desktop-chat-message-text
+           '(:role :user :text "hello" :images ("ignored"))))
+   "message text omits role labels and attachment summaries")
+  (test-assert (equal "body" (desktop-chat-message-text '(:role :user :content "body")))
+               "message text falls back to content")
+  (test-assert
+   (equal ""
+          (desktop-chat-message-text '(:role :assistant :images ("only"))))
+   "an attachment-only message has no copyable text")
+  (test-assert (equal "" (desktop-chat-message-text 42))
+               "an unknown message shape has no copyable text")
+  (let ((subscription (desktop-conversation-tests--subscription)))
+    (desktop-conversation-tests--with-view
+     subscription
+     (lambda (view)
+       (declare (ignore view))
+       (let* ((row     (desktop-chat-message-row
+                        '(:role :user :text "hello" :images ("ignored"))))
+              (button  (and row
+                            (desktop-widget-find-by-name
+                             row "desktop-message-copy")))
+              (writes  nil)
+              (delayed nil))
+         (test-assert (not (null row))
+                      "the message renders as one named row")
+         (test-assert (not (null button))
+                      "the row exposes an explicit Copy control")
+         (test-call-with-function-replacements
+          (list
+           (list 'desktop-chat--write-clipboard
+                 (lambda (widget text)
+                   (declare (ignore widget))
+                   (push text writes)
+                   nil))
+           (list 'gtk:timeout-add
+                 (lambda (milliseconds function)
+                   (push (cons milliseconds function) delayed)
+                   0)))
+          (lambda ()
+            (desktop-conversation-tests--click button)))
+         (test-assert (equal '("hello") writes)
+                      "Copy writes the exact plain text through the writer")
+         (test-assert (equal "Copied" (desktop-conversation-tests--button-label button))
+                      "Copy reports transient success")
+         (test-assert (eql 1 (length delayed))
+                      "Copy schedules one feedback reset")
+         (funcall (cdr (first delayed)))
+         (test-assert (equal "Copy" (desktop-conversation-tests--button-label button))
+                      "delayed feedback restores the Copy label")
+         (let ((empty-button
+                 (desktop-widget-find-by-name
+                  (desktop-chat-message-row
+                   '(:role :assistant :images ("only")))
+                  "desktop-message-copy")))
+           (test-assert (not (gtk:widget-sensitive-p empty-button))
+                        "an empty message disables Copy")
+           (test-assert (equal "No text to copy"
+                               (gtk:widget-tooltip-text empty-button))
+                        "an empty message explains why Copy is disabled"))
+         (let ((scheduled nil))
+           (test-assert
+            (null (desktop-chat-copy-message
+                   button "hello"
+                   :write-function
+                   (lambda (widget text)
+                     (declare (ignore widget text))
+                     (error "synthetic clipboard failure"))
+                   :schedule-function
+                   (lambda (milliseconds function)
+                     (declare (ignore milliseconds))
+                     (setf scheduled function))))
+            "a clipboard failure reports no success")
+           (test-assert (equal "Retry copy" (desktop-conversation-tests--button-label button))
+                        "a clipboard failure offers a retry")
+           (test-assert (search "Clipboard unavailable"
+                                (gtk:widget-tooltip-text button))
+                        "a clipboard failure explains the retry")
+           (funcall scheduled)
+           (test-assert (equal "Copy" (desktop-conversation-tests--button-label button))
+                        "a failed copy also restores its label"))
+         (let ((feedback nil)
+               (tolerated t))
+           (desktop-chat-copy-message
+            button "hello"
+            :write-function (lambda (widget text)
+                              (declare (ignore widget text))
+                              nil)
+            :schedule-function (lambda (milliseconds function)
+                                 (declare (ignore milliseconds))
+                                 (setf feedback function)))
+           (gtk:widget-unparent button)
+           (handler-case
+               (funcall feedback)
+             (error () (setf tolerated nil)))
+           (test-assert tolerated
+                        "delayed feedback after widget disposal stays silent"))))))
+  nil)
+
+(-> test-desktop-chat-focus-shortcut () null)
+(defun test-desktop-chat-focus-shortcut ()
+  "Ctrl+L accepts lock and Shift but rejects other modifiers and keys."
+  (flet ((shortcut-p (key modifiers)
+           (desktop-chat-focus-shortcut-p key modifiers)))
+    (test-assert
+     (shortcut-p #x6c gdk:+modifier-type-control-mask+)
+     "Ctrl+L is recognized")
+    (test-assert
+     (shortcut-p #x4c gdk:+modifier-type-control-mask+)
+     "uppercase Ctrl+L is recognized")
+    (test-assert
+     (shortcut-p #x6c
+                 (logior gdk:+modifier-type-control-mask+
+                         gdk:+modifier-type-shift-mask+
+                         gdk:+modifier-type-lock-mask+))
+     "Shift and Caps Lock do not hide Ctrl+L")
+    (dolist (modifier (list gdk:+modifier-type-alt-mask+
+                            gdk:+modifier-type-super-mask+
+                            gdk:+modifier-type-hyper-mask+
+                            gdk:+modifier-type-meta-mask+))
+      (test-assert
+       (not (shortcut-p #x6c
+                        (logior gdk:+modifier-type-control-mask+ modifier)))
+       "Alt, Super, Hyper, and Meta reject the shortcut"))
+    (test-assert (not (shortcut-p #x6d gdk:+modifier-type-control-mask+))
+                 "a different key is rejected")
+    (test-assert (not (shortcut-p #x6c 0))
+                 "Ctrl+L without Control is rejected")
+    (test-assert (not (shortcut-p #x6c nil))
+                 "missing modifiers are rejected"))
+  nil)
 
 (-> test-desktop-composer-enter-submits () null)
 (defun test-desktop-composer-enter-submits ()
@@ -556,11 +942,48 @@
      (lambda (view)
        (let* ((projection (desktop-conversation-view-projection view))
               (history    (desktop-conversation-view-history-list view))
-              (row        (gtk:widget-first-child history))
+              (row        (desktop-conversation-tests--history-message-row
+                           history 0))
+              (label      (desktop-conversation-tests--history-label history 0))
+              (copy       (and row
+                               (desktop-widget-find-by-name
+                                row "desktop-message-copy")))
               (before     (desktop-conversation-tests--history-row-count view)))
          (desktop-conversation-tests--check
           (eql 1 before)
           "the initial message renders one row")
+         (desktop-conversation-tests--check
+          (equal "desktop-message-row" (gtk:widget-name row))
+          "a history message renders as a message row")
+         (desktop-conversation-tests--check
+          (desktop-conversation-tests--gtk-getter-boolean
+           label "gtk_label_get_wrap")
+          "message labels wrap")
+         (desktop-conversation-tests--check
+          (eql 2 (desktop-conversation-tests--gtk-getter-integer
+                  label "gtk_label_get_wrap_mode"))
+          "message labels wrap words and fall back to long tokens")
+         (desktop-conversation-tests--check
+          (eql 88 (desktop-conversation-tests--gtk-getter-integer
+                   label "gtk_label_get_max_width_chars"))
+          "message labels cap their width")
+         (desktop-conversation-tests--check
+          (= 0.0d0 (desktop-conversation-tests--gtk-getter-double
+                    label "gtk_label_get_xalign"))
+          "message labels align left")
+         (desktop-conversation-tests--check
+          (desktop-conversation-tests--gtk-getter-boolean
+           label "gtk_label_get_selectable")
+          "message labels are selectable")
+         (desktop-conversation-tests--check
+          (eq gtk:+align-fill+ (gtk:widget-halign label))
+          "message labels fill their row")
+         (desktop-conversation-tests--check
+          (gtk:widget-hexpand-p label)
+          "message labels expand horizontally")
+         (desktop-conversation-tests--check
+          (and copy (equal "Copy" (desktop-conversation-tests--button-label copy)))
+          "message rows expose an explicit Copy control")
          (desktop-conversation-tests--check
           (desktop-projection-apply
            projection (list :text :delta "stream" :sequence 1))
@@ -568,7 +991,7 @@
          (desktop-conversation-view--render view)
          (desktop-conversation-tests--check
           (desktop-conversation-tests--same-widget-p
-           row (gtk:widget-first-child history))
+           row (desktop-conversation-tests--history-message-row history 0))
           "streaming does not rebuild history rows")
          (desktop-conversation-tests--check
           (equal "stream"
@@ -585,7 +1008,7 @@
          (desktop-conversation-view--render view)
          (desktop-conversation-tests--check
           (desktop-conversation-tests--same-widget-p
-           row (gtk:widget-first-child history))
+           row (desktop-conversation-tests--history-message-row history 0))
           "an unchanged projection skips history rebuilding")
          (desktop-conversation-tests--check
           (desktop-projection-apply
@@ -594,7 +1017,24 @@
                                   :role :assistant :content "world")
                             :sequence 2))
           "a new record applies")
-         (desktop-conversation-view--render view)
+         (let* ((order            nil)
+                (make-row         (symbol-function 'desktop-chat-message-row))
+                (remove-all       (symbol-function 'gtk:list-box-remove-all)))
+           (test-call-with-function-replacements
+            (list
+             (list 'desktop-chat-message-row
+                   (lambda (message)
+                     (push :row order)
+                     (funcall make-row message)))
+             (list 'gtk:list-box-remove-all
+                   (lambda (list-box)
+                     (push :remove order)
+                     (funcall remove-all list-box))))
+            (lambda ()
+              (desktop-conversation-view--render view)))
+           (desktop-conversation-tests--check
+            (equal '(:row :row :remove) (reverse order))
+            "replacement rows are created before old rows are removed"))
          (let ((first  (gtk:list-box-get-row-at-index history 0))
                (second (gtk:list-box-get-row-at-index history 1)))
            (desktop-conversation-tests--check
@@ -787,7 +1227,9 @@
 (-> test-desktop-conversation-view-widgets () null)
 (defun test-desktop-conversation-view-widgets ()
   "The view provides named channel, history, streaming, and composer widgets."
-  (let ((subscription (desktop-conversation-tests--subscription)))
+  (let ((subscription
+          (desktop-conversation-tests--subscription
+           :snapshot '(:messages ((:role :user :text "hello"))))))
     (desktop-conversation-tests--with-view
      subscription
      (lambda (view)
@@ -830,5 +1272,15 @@
        (desktop-conversation-tests--check (equal "desktop-conversation-nav"
                                            (gtk:widget-name
                                             (desktop-conversation-view-navigation view)))
-                    "the compact chat navigation is present"))))
+                    "the compact chat navigation is present")
+       (let* ((history (desktop-conversation-view-history-list view))
+              (row     (desktop-conversation-tests--history-message-row
+                        history 0)))
+         (desktop-conversation-tests--check
+          row
+          "history messages render as named message rows")
+         (desktop-conversation-tests--check
+          (and row
+               (desktop-widget-find-by-name row "desktop-message-copy"))
+          "every message row carries a Copy control")))))
   nil)
