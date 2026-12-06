@@ -2,6 +2,25 @@
 
 ;;;; -- Desktop Shell --
 
+(-> desktop-widget-as (t string) t)
+(defun desktop-widget-as (widget class-name)
+  "Wrap WIDGET's pointer with the concrete GTK CLASS-NAME for method lookup."
+  (when widget
+    (gir:build-object-ptr
+     (gir:nget (gir:require-namespace "Gtk" "4.0") class-name)
+     (gobject:object-pointer widget))))
+
+(-> desktop-widget-find-by-name (t string) t)
+(defun desktop-widget-find-by-name (widget name)
+  "Find the first widget named NAME in WIDGET's subtree, or NIL."
+  (when widget
+    (if (string= name (gtk:widget-name widget))
+        widget
+        (loop for child = (gtk:widget-first-child widget)
+                then (gtk:widget-next-sibling child)
+              while child
+              thereis (desktop-widget-find-by-name child name)))))
+
 (defstruct (desktop-shell
             (:constructor %make-desktop-shell))
   "The one top-level owner of chat and activity page navigation."

@@ -164,6 +164,52 @@ windows immediately; a deferred test closes them from its own later callback."
       (test-assert (rest entry) (first entry)))
     nil))
 
+(-> test-desktop-widget-lookup () null)
+(defun test-desktop-widget-lookup ()
+  "Typed wrappers and depth-first named lookup reach the intended GTK widgets."
+  (let ((subscription (desktop-shell-tests--subscription)))
+    (desktop-shell-tests--with-shell
+     subscription
+     (lambda (shell)
+       (declare (ignore shell))
+       (let* ((root  (gtk:make-box :orientation gtk:+orientation-vertical+
+                                   :spacing     0))
+              (outer (gtk:make-box :orientation gtk:+orientation-vertical+
+                                   :spacing     0))
+              (inner (gtk:make-box :orientation gtk:+orientation-vertical+
+                                   :spacing     0))
+              (label (gtk:make-label :str "target")))
+         (setf (gtk:widget-name root) "desktop-widget-lookup-root"
+               (gtk:widget-name outer) "desktop-widget-lookup-first"
+               (gtk:widget-name inner) "desktop-widget-lookup-first")
+         (gtk:box-append root outer)
+         (gtk:box-append outer inner)
+         (gtk:box-append inner label)
+         (desktop-shell-tests--check
+          (desktop-shell-tests--same-widget-p
+           root (desktop-widget-find-by-name root "desktop-widget-lookup-root"))
+          "the search includes the root widget")
+         (desktop-shell-tests--check
+          (desktop-shell-tests--same-widget-p
+           outer (desktop-widget-find-by-name root "desktop-widget-lookup-first"))
+          "the search returns the first match in depth-first order")
+         (desktop-shell-tests--check
+          (null (desktop-widget-find-by-name root "desktop-widget-lookup-missing"))
+          "the search returns NIL when no widget matches")
+         (desktop-shell-tests--check
+          (null (desktop-widget-find-by-name nil "desktop-widget-lookup-root"))
+          "the search returns NIL for an absent subtree")
+         (desktop-shell-tests--check
+          (desktop-shell-tests--same-widget-p
+           label (desktop-widget-as label "Label"))
+          "a typed wrapper preserves the same GTK object")
+         (gtk:box-append (desktop-widget-as root "Box")
+                         (gtk:make-label :str "extra"))
+         (desktop-shell-tests--check
+          (null (desktop-widget-as nil "Box"))
+          "an absent widget has no typed wrapper")))))
+  nil)
+
 (-> test-desktop-shell-chat-first () null)
 (defun test-desktop-shell-chat-first ()
   "The real shell opens on chat and one control switches to activity and back."

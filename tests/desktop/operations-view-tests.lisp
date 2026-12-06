@@ -5,6 +5,9 @@
 (defvar *desktop-operations-tests-checks* nil
   "Assertions recorded by a GTK-thread test body and checked after the loop.")
 
+(defvar *desktop-operations-tests-read-evaluated-p* nil
+  "Whether literal argument reading evaluated reader code.")
+
 (-> desktop-operations-tests--subscription
     (&key (:snapshot list) (:identifier string)) desktop-subscription)
 (defun desktop-operations-tests--subscription
@@ -93,6 +96,49 @@
   (desktop-main-loop-dispatcher-drain
    (desktop-operations-view-dispatcher view))
   nil)
+
+(-> desktop-operations-tests--named (t string string) t)
+(defun desktop-operations-tests--named (widget name class)
+  "Return WIDGET's descendant named NAME as a CLASS typed wrapper."
+  (desktop-widget-as (desktop-widget-find-by-name widget name) class))
+
+(-> desktop-operations-tests--click (t) null)
+(defun desktop-operations-tests--click (button)
+  "Emit BUTTON's clicked signal through GTK."
+  (cffi:foreign-funcall-pointer-varargs
+   (cffi:foreign-symbol-pointer "g_signal_emit_by_name")
+   ()
+   (:pointer (gobject:object-pointer button) :string "clicked"))
+  nil)
+
+(-> desktop-operations-tests--child-count (t) integer)
+(defun desktop-operations-tests--child-count (widget)
+  "Return how many direct children WIDGET owns."
+  (loop for child = (gtk:widget-first-child widget)
+        then (gtk:widget-next-sibling child)
+        while child
+        count t))
+
+(-> desktop-operations-tests--with-capability-window
+    (desktop-subscription function) null)
+(defun desktop-operations-tests--with-capability-window (subscription function)
+  "Run FUNCTION with a conversation view and its transient parent window."
+  (let ((failure nil))
+    (setf *desktop-operations-tests-checks* nil)
+    (let ((*desktop-application-smoke-test-observer*
+            (lambda (window)
+              (handler-case
+                  (funcall function
+                           (desktop-conversation-view-create subscription)
+                           window)
+                (error (condition)
+                  (setf failure condition)))
+              (gtk:window-close window))))
+      (desktop-application-run :smoke-test-p t))
+    (when failure (error failure))
+    (dolist (entry (nreverse *desktop-operations-tests-checks*))
+      (test-assert (rest entry) (first entry)))
+    nil))
 
 (-> test-desktop-approval-answer () null)
 (defun test-desktop-approval-answer ()
@@ -887,3 +933,365 @@
                     calls)
              "replacement operations use the replacement subscription"))))))
    nil))
+
+(-> test-desktop-capabilities-argument-validation () null)
+(defun test-desktop-capabilities-argument-validation ()
+  "Literal argument input accepts one list and never evaluates reader code."
+  (setf *desktop-operations-tests-read-evaluated-p* nil)
+  (test-assert
+   (equal '(:limit 10) (desktop-capabilities-read-arguments "(:limit 10)"))
+   "one native argument list is read")
+  (test-assert
+   (null (desktop-capabilities-read-arguments "()"))
+   "an empty argument list is accepted")
+  (dolist (text (list "" "   " "10" "#(:limit 10)" "() ()"
+                      "(:limit 10) 20" "(:limit 10"))
+    (test-assert
+     (handler-case
+         (progn (desktop-capabilities-read-arguments text) nil)
+       (desktop-capability-input-error () t))
+     (format nil "literal input ~S is rejected" text)))
+  (test-assert
+   (handler-case
+       (progn
+         (desktop-capabilities-read-arguments
+          "#.(setf *desktop-operations-tests-read-evaluated-p* t)")
+         nil)
+     (desktop-capability-input-error () t))
+   "reader evaluation is rejected")
+  (test-assert
+   (null *desktop-operations-tests-read-evaluated-p*)
+   "rejected reader code is never evaluated")
+  nil)
+
+(-> test-desktop-capabilities-console-launch () null)
+(defun test-desktop-capabilities-console-launch ()
+  "Console launch is channel-specific, shell-escaped, and unprompted."
+  (test-call-with-temporary-root
+   (lambda (root)
+     (let ((connected
+             (desktop-operations-tests--subscription :identifier "channel;one"))
+           (disconnected
+             (desktop-operations-tests--subscription :identifier ""))
+           (created nil)
+           (launched nil))
+       (test-call-with-function-replacements
+        (list
+         (list 'desktop-process-profile (lambda () nil))
+         (list 'desktop-profile-configuration
+               (lambda (profile) (declare (ignore profile)) nil))
+         (list 'config
+               (lambda (key configuration)
+                 (declare (ignore configuration))
+                 (when (eq key :source-root)
+                   (merge-pathnames "missing-source/" root))))
+         (list 'gio:app-info-create-from-commandline
+               (lambda (command name flags)
+                 (setf created (list command name flags))
+                 :console-app-info)))
+        (lambda ()
+          (desktop-operations-tests--with-pair
+           connected
+           (lambda (conversation operations)
+             (declare (ignore operations))
+             (desktop-capabilities-console-open
+              conversation
+              :launch-function
+              (lambda (info prompt permission)
+                (push (list info prompt permission) launched)
+                t))
+             (desktop-operations-tests--check
+              (equal '(:console-app-info nil nil) (first launched))
+              "the terminal is launched without a permission override")
+             (desktop-operations-tests--check
+              (equal (format nil "~A open ~A"
+                             (uiop:escape-sh-token "autolith")
+                             (uiop:escape-sh-token "channel;one"))
+                     (first created))
+              "the command escapes the channel identifier")
+             (desktop-operations-tests--check
+              (equal "Caprilith full console" (second created))
+              "the terminal application carries its own name")
+             (desktop-operations-tests--check
+              (eql gio:+app-info-create-flags-needs-terminal+ (third created))
+              "the application requires a terminal")))
+          (desktop-operations-tests--with-pair
+           disconnected
+           (lambda (conversation operations)
+             (declare (ignore operations))
+             (desktop-operations-tests--check
+              (handler-case
+                  (progn
+                    (desktop-capabilities-console-open
+                     conversation
+                     :launch-function
+                     (lambda (info prompt permission)
+                       (declare (ignore info prompt permission))
+                       t))
+                    nil)
+                (desktop-operations-error () t))
+              "a disconnected view cannot open a console"))))))))
+  nil)
+
+(-> test-desktop-operations-pages () null)
+(defun test-desktop-operations-pages ()
+  "The operations surface keeps four stable pages and one status line."
+  (let ((subscription (desktop-operations-tests--subscription)))
+    (desktop-operations-tests--with-view
+     subscription
+     (lambda (view)
+       (desktop-operations-view--organize view)
+       (let* ((widget  (desktop-operations-view-widget view))
+              (notebook
+                (desktop-widget-as
+                 (desktop-widget-find-by-name widget "desktop-operations-tabs")
+                 "Notebook"))
+              (pages
+                (loop for index from 0 below (gtk:notebook-n-pages notebook)
+                      collect (gtk:scrolled-window-child
+                               (desktop-widget-as
+                                (gtk:notebook-get-nth-page notebook index)
+                                "ScrolledWindow")))))
+         (desktop-operations-tests--check
+          (and notebook
+               (equal "desktop-operations-tabs" (gtk:widget-name notebook)))
+          "the operations notebook is named")
+         (desktop-operations-tests--check
+          (eql 4 (length pages))
+          "Jobs, Models, Access, and Desktop use one page each")
+         (desktop-operations-tests--check
+          (equal '("Jobs" "Models" "Access" "Desktop")
+                 (loop for index from 0 below (gtk:notebook-n-pages notebook)
+                       collect (gtk:label-label
+                                (desktop-widget-as
+                                 (gtk:notebook-get-tab-label
+                                  notebook
+                                  (gtk:notebook-get-nth-page notebook index))
+                                 "Label"))))
+          "the pages keep their named order")
+         (desktop-operations-tests--check
+          (and (desktop-widget-find-by-name (first pages) "desktop-jobs-list")
+               (desktop-widget-find-by-name (second pages) "desktop-model-list")
+               (desktop-widget-find-by-name (third pages)
+                                            "desktop-permission-options")
+               (desktop-widget-find-by-name (fourth pages)
+                                            "desktop-reduced-motion"))
+          "each control is routed to its page")
+         (desktop-operations-tests--check
+          (and (not (desktop-widget-find-by-name notebook
+                                                 "desktop-operations-status"))
+               (equal "desktop-operations-view"
+                      (gtk:widget-name
+                       (gtk:widget-parent
+                        (desktop-operations-view-status-label view)))))
+          "the status line stays outside the notebook")
+         (let ((mutation
+                 (%make-desktop-mutation-view
+                  :widget (gtk:make-box
+                           :orientation gtk:+orientation-vertical+
+                           :spacing     0))))
+           (setf (gtk:widget-name (desktop-mutation-view-widget mutation))
+                 "desktop-mutation-view")
+           (desktop-operations-view-set-mutation-view view mutation)
+           (desktop-operations-tests--check
+            (equal "desktop-controls-page"
+                   (gtk:widget-name
+                    (gtk:widget-parent
+                     (desktop-mutation-view-widget mutation))))
+            "mutation controls mount on the Desktop page"))
+         (desktop-operations-view--organize view)
+         (desktop-operations-tests--check
+          (eql 4 (gtk:notebook-n-pages notebook))
+          "a repeated organization adds no page")
+         (desktop-operations-tests--check
+          (eql 2 (desktop-operations-tests--child-count widget))
+          "a repeated organization adds no notebook or status copy")))))
+  nil)
+
+(-> test-desktop-capabilities-admission () null)
+(defun test-desktop-capabilities-admission ()
+  "Terminal-owned operations refuse native invocation; literal ones run once."
+  (let* ((subscription
+           (desktop-operations-tests--subscription
+            :identifier "capability-channel"))
+         (items (list (list :name "shell.open" :kind :command
+                            :description "Open the shell"
+                            :terminal-owning-p t :argument-hint nil
+                            :help "Interactive command." :argument-schema nil)
+                      (list :name "widget.inspect" :kind :tool
+                            :description "Inspect a widget"
+                            :terminal-owning-p nil
+                            :argument-hint "(:limit 10)"
+                            :help "Native inspection."
+                            :argument-schema nil)))
+         (calls nil)
+         (tasks nil)
+         (dispatchers nil))
+    (let ((create (symbol-function 'desktop-main-loop-dispatcher-create)))
+      (test-call-with-function-replacements
+       (list
+        (list 'desktop-main-loop-dispatcher-create
+              (lambda (&rest arguments)
+                (let ((dispatcher (apply create arguments)))
+                  (push dispatcher dispatchers)
+                  dispatcher)))
+        (list 'desktop-worker--run (lambda (function) (push function tasks)))
+        (list 'desktop-subscription-call
+              (lambda (subscription command &rest arguments)
+                (push (list subscription command arguments) calls)
+                (if (eq command :operations)
+                    (list :result
+                          (list :outcome :ok
+                                :value (list :items items)))
+                    (list :result
+                          (list :outcome :ok
+                                :value
+                                (list :result
+                                      '(:widget "panel" :limit 10)
+                                      :delivery :inline)))))))
+       (lambda ()
+         (desktop-operations-tests--with-capability-window
+          subscription
+          (lambda (conversation parent)
+            (let ((capabilities
+                    (desktop-capabilities-window-create conversation parent)))
+              (unwind-protect
+                   (progn
+                     (funcall (pop tasks))
+                     (desktop-main-loop-dispatcher-drain
+                      (first dispatchers))
+                     (let* ((list-box
+                              (desktop-operations-tests--named
+                               capabilities "desktop-capability-list" "ListBox"))
+                            (run
+                              (desktop-operations-tests--named
+                               capabilities "desktop-capability-run" "Button"))
+                            (arguments
+                              (desktop-operations-tests--named
+                               capabilities "desktop-capability-arguments"
+                               "TextView"))
+                            (output
+                              (desktop-operations-tests--named
+                               capabilities "desktop-capability-output"
+                               "TextView")))
+                       (desktop-operations-tests--check
+                        (eql 2 (desktop-operations-tests--list-box-count
+                                list-box))
+                        "the live catalogue renders each operation")
+                       (gtk:list-box-select-row
+                        list-box (gtk:list-box-get-row-at-index list-box 0))
+                       (desktop-operations-tests--check
+                        (not (gtk:widget-sensitive-p run))
+                        "a terminal-owned operation disables native invocation")
+                       (desktop-operations-tests--check
+                        (null tasks)
+                        "a terminal-owned operation queues no native call")
+                       (desktop-operations-tests--check
+                        (search "Full console"
+                                (gtk:text-buffer-text
+                                 (gtk:text-view-buffer output)))
+                        "the terminal-owned operation points at Full console")
+                       (gtk:list-box-select-row
+                        list-box (gtk:list-box-get-row-at-index list-box 1))
+                       (desktop-operations-tests--check
+                        (gtk:widget-sensitive-p run)
+                        "a literal native operation enables invocation")
+                       (setf (gtk:text-buffer-text
+                              (gtk:text-view-buffer arguments))
+                             "(:limit 10)")
+                       (desktop-operations-tests--click run)
+                       (desktop-operations-tests--check
+                        (eql 1 (length tasks))
+                        "native invocation queues one worker task")
+                       (funcall (pop tasks))
+                       (desktop-main-loop-dispatcher-drain
+                        (first dispatchers))
+                       (desktop-operations-tests--check
+                        (equal (list subscription :invoke
+                                     (list "widget.inspect" '(:limit 10)))
+                               (first calls))
+                        "the selected subscription receives the literal arguments")
+                       (desktop-operations-tests--check
+                        (search ":WIDGET"
+                                (gtk:text-buffer-text
+                                 (gtk:text-view-buffer output)))
+                        "the native result is rendered")
+                       (desktop-operations-tests--check
+                        (notany (lambda (call) (eq :invoke (second call)))
+                                (rest calls))
+                        "only the selected operation is invoked")))
+                (gtk:window-close capabilities))))))))
+    nil))
+
+(-> test-desktop-capabilities-stale-and-close () null)
+(defun test-desktop-capabilities-stale-and-close ()
+  "Stale catalogue results and a closed window cannot update dead UI."
+  (let* ((original
+           (desktop-operations-tests--subscription :identifier "original-channel"))
+         (replacement
+           (desktop-operations-tests--subscription
+            :identifier "replacement-channel"))
+         (items (list (list :name "widget.inspect" :kind :tool
+                            :description "Inspect a widget"
+                            :terminal-owning-p nil :argument-hint "()"
+                            :help "Native inspection." :argument-schema nil)))
+         (calls nil)
+         (tasks nil)
+         (dispatchers nil))
+    (let ((create (symbol-function 'desktop-main-loop-dispatcher-create)))
+      (test-call-with-function-replacements
+       (list
+        (list 'desktop-main-loop-dispatcher-create
+              (lambda (&rest arguments)
+                (let ((dispatcher (apply create arguments)))
+                  (push dispatcher dispatchers)
+                  dispatcher)))
+        (list 'desktop-worker--run (lambda (function) (push function tasks)))
+        (list 'desktop-subscription-call
+              (lambda (subscription command &rest arguments)
+                (push (list subscription command arguments) calls)
+                (list :result
+                      (list :outcome :ok
+                            :value (list :items items))))))
+       (lambda ()
+         (desktop-operations-tests--with-capability-window
+          original
+          (lambda (conversation parent)
+            (let ((stale
+                    (desktop-capabilities-window-create conversation parent)))
+              (setf (desktop-conversation-view-subscription conversation)
+                    replacement)
+              (funcall (pop tasks))
+              (desktop-main-loop-dispatcher-drain (first dispatchers))
+              (desktop-operations-tests--check
+               (eql 0 (desktop-operations-tests--list-box-count
+                       (desktop-operations-tests--named
+                        stale "desktop-capability-list" "ListBox")))
+               "a stale catalogue result is not rendered")
+              (desktop-operations-tests--check
+               (equal "" (gtk:text-buffer-text
+                          (gtk:text-view-buffer
+                           (desktop-operations-tests--named
+                            stale "desktop-capability-output" "TextView"))))
+               "a stale catalogue result leaves the output untouched")
+              (gtk:window-close stale)
+              (let ((closing
+                      (desktop-capabilities-window-create conversation parent)))
+                (gtk:window-close closing)
+                (funcall (pop tasks))
+                (desktop-main-loop-dispatcher-drain (first dispatchers))
+                (desktop-operations-tests--check
+                 (eql 0 (desktop-operations-tests--list-box-count
+                         (desktop-operations-tests--named
+                          closing "desktop-capability-list" "ListBox")))
+                 "a close during a request leaves the list empty")
+                (desktop-operations-tests--check
+                 (equal "" (gtk:text-buffer-text
+                            (gtk:text-view-buffer
+                             (desktop-operations-tests--named
+                              closing "desktop-capability-output" "TextView"))))
+                 "a close during a request leaves the output untouched")
+                (desktop-operations-tests--check
+                 (notany (lambda (call) (eq :invoke (second call))) calls)
+                 "a closed window invokes no operation"))))))))
+    nil))

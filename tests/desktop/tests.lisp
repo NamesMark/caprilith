@@ -73,6 +73,7 @@
     test-desktop-conversation-dispatcher-orders-updates
     test-desktop-conversation-avatar-adoption
     test-desktop-conversation-view-widgets
+    test-desktop-widget-lookup
     test-desktop-shell-chat-first
     test-desktop-shell-narrow-window
     test-desktop-shell-narrow-disconnected
@@ -96,6 +97,11 @@
     test-desktop-operations-adoption
     test-desktop-operations-in-flight-subscription
     test-desktop-operations-stale-results
+    test-desktop-capabilities-argument-validation
+    test-desktop-capabilities-console-launch
+    test-desktop-operations-pages
+    test-desktop-capabilities-admission
+    test-desktop-capabilities-stale-and-close
     test-desktop-launcher-single-instance
     test-desktop-launcher-close
     test-desktop-profile-independent-roots

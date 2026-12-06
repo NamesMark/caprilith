@@ -14,6 +14,16 @@
              (write-string (desktop-operations-error-message condition) stream)))
   (:documentation "A desktop native operation the world refused or did not complete."))
 
+(define-condition desktop-capability-input-error (error)
+  ((message
+    :initarg       :message
+    :reader        desktop-capability-input-error-message
+    :documentation "Why the literal argument input was rejected."))
+  (:report (lambda (condition stream)
+             (write-string (desktop-capability-input-error-message condition)
+                           stream)))
+  (:documentation "Invalid literal arguments entered in the capabilities window."))
+
 (defstruct (desktop-operations-view
             (:constructor %make-desktop-operations-view))
   "The GTK approvals, jobs, and settings surface over one desktop subscription."
@@ -95,6 +105,415 @@
              :message (or (and (listp result) (getf result :report))
                           "The world did not complete the operation.")))
     (getf result :value)))
+
+(-> desktop-capabilities-read-arguments (string) list)
+(defun desktop-capabilities-read-arguments (text)
+  "Read exactly one portable literal argument list without evaluating code."
+  (handler-case
+      (let ((*read-eval* nil)
+            (*package* (find-package '#:autolith)))
+        (with-input-from-string (stream text)
+          (let* ((end-of-input (gensym "EOF"))
+                 (arguments    (read stream nil end-of-input)))
+            (when (or (eq arguments end-of-input)
+                      (not (listp arguments))
+                      (not (eq (read stream nil end-of-input) end-of-input)))
+              (error 'desktop-capability-input-error
+                     :message
+                     "Enter exactly one literal argument list, such as (:limit 10)."))
+            (application-client-value arguments))))
+    (desktop-capability-input-error (condition) (error condition))
+    (error (condition)
+      (error 'desktop-capability-input-error
+             :message (format nil "Invalid argument list: ~A" condition)))))
+
+(-> desktop-capabilities-console-info (desktop-conversation-view) t)
+(defun desktop-capabilities-console-info (view)
+  "Describe a terminal application that opens VIEW's current channel."
+  (let* ((subscription  (desktop-conversation-view-subscription view))
+         (identifier    (channel-subscription-identifier subscription))
+         (configuration (desktop-profile-configuration (desktop-process-profile)))
+         (launcher      (merge-pathnames "bin/autolith"
+                                         (config :source-root configuration))))
+    (unless (and (stringp identifier) (plusp (length identifier)))
+      (error 'desktop-operations-error
+             :message "Connect to a channel before opening its console."))
+    (gio:app-info-create-from-commandline
+     (format nil "~A open ~A"
+             (uiop:escape-sh-token
+              (if (probe-file launcher)
+                  (namestring launcher)
+                  "autolith"))
+             (uiop:escape-sh-token identifier))
+     "Caprilith full console" gio:+app-info-create-flags-needs-terminal+)))
+
+(-> desktop-capabilities-console-open
+    (desktop-conversation-view &key (:launch-function function)) t)
+(defun desktop-capabilities-console-open
+    (view &key (launch-function #'gio:app-info-launch))
+  "Open VIEW's channel in the system terminal without permission overrides."
+  (unless (funcall launch-function
+                   (desktop-capabilities-console-info view)
+                   nil nil)
+    (error 'desktop-operations-error
+           :message "The desktop could not open the system terminal."))
+  t)
+
+(-> desktop-operations-view--organize (desktop-operations-view) null)
+(defun desktop-operations-view--organize (view)
+  "Separate jobs, models, access, and desktop state into scrollable pages."
+  (let ((widget (desktop-operations-view-widget view)))
+    (unless (desktop-widget-find-by-name widget "desktop-operations-tabs")
+      (let* ((notebook (gtk:make-notebook))
+             (jobs     (gtk:make-box :orientation gtk:+orientation-vertical+
+                                     :spacing     10))
+             (models   (gtk:make-box :orientation gtk:+orientation-vertical+
+                                     :spacing     10))
+             (access   (gtk:make-box :orientation gtk:+orientation-vertical+
+                                     :spacing     10))
+             (desktop  (gtk:make-box :orientation gtk:+orientation-vertical+
+                                     :spacing     10))
+             (children (loop for child = (gtk:widget-first-child widget)
+                             then (gtk:widget-next-sibling child)
+                             while child
+                             collect child))
+             (status   (desktop-operations-view-status-label view)))
+        (setf (gtk:widget-name notebook) "desktop-operations-tabs"
+              (gtk:notebook-scrollable-p notebook) t
+              (gtk:widget-hexpand-p notebook) t
+              (gtk:widget-vexpand-p notebook) t
+              (gtk:widget-name desktop) "desktop-controls-page")
+        (dolist (child children)
+          (gtk:box-remove widget child)
+          (unless (=
+                   (cffi:pointer-address
+                    (gir-wrapper:object-pointer child))
+                   (cffi:pointer-address
+                    (gir-wrapper:object-pointer status)))
+            (let ((target
+                    (cond
+                      ((string= (gtk:widget-name child) "desktop-model-list")
+                       models)
+                      ((string= (gtk:widget-name child)
+                                "desktop-permission-options")
+                       access)
+                      ((member (gtk:widget-name child)
+                               '("desktop-reduced-motion"
+                                 "desktop-mutation-view")
+                               :test #'equal)
+                       desktop)
+                      (t
+                       jobs))))
+              (gtk:box-append target child))))
+        (loop for (name page) in (list (list "Jobs" jobs)
+                                       (list "Models" models)
+                                       (list "Access" access)
+                                       (list "Desktop" desktop))
+              do (let ((scroll (gtk:make-scrolled-window)))
+                   (setf (gtk:widget-margin-start page) 12
+                         (gtk:widget-margin-end page) 12
+                         (gtk:widget-margin-top page) 12
+                         (gtk:widget-margin-bottom page) 12
+                         (gtk:widget-vexpand-p scroll) t
+                         (gtk:scrolled-window-child scroll) page)
+                   (gtk:notebook-append-page notebook scroll
+                                              (gtk:make-label :str name))))
+        (gtk:box-append widget notebook)
+        (gtk:box-append widget status))))
+  nil)
+
+(-> desktop-capabilities-value-text (t) string)
+(defun desktop-capabilities-value-text (value)
+  "Render native results and JSON argument schemas for the capability browser."
+  (if (hash-table-p value)
+      (json-encode-pretty value)
+      (if (stringp value)
+          value
+          (let ((*print-pretty* t)
+                (*print-circle* t))
+            (write-to-string value)))))
+
+(-> desktop-capabilities-window-create (desktop-conversation-view t) t)
+(defun desktop-capabilities-window-create (view parent)
+  "Present the live operation catalogue and literal native invocation controls."
+  (let* ((window            (gtk:make-window))
+         (root              (gtk:make-box :orientation gtk:+orientation-vertical+
+                                          :spacing     12))
+         (toolbar           (gtk:make-box :orientation gtk:+orientation-horizontal+
+                                          :spacing     8))
+         (search            (gtk:make-search-entry))
+         (refresh           (gtk:make-button :label "Refresh"))
+         (console           (gtk:make-button :label "Full console"))
+         (list-box          (gtk:make-list-box))
+         (list-scroll       (gtk:make-scrolled-window))
+         (description       (gtk:make-label
+                             :str
+                             "Select a command or tool. Authentication and interactive Lisp are available in Full console."))
+         (arguments         (gtk:make-text-view))
+         (argument-buffer   (gtk:text-view-buffer arguments))
+         (argument-scroll   (gtk:make-scrolled-window))
+         (actions           (gtk:make-box :orientation gtk:+orientation-horizontal+
+                                          :spacing     8))
+         (argument-title    (gtk:make-label :str "Literal argument list"))
+         (run               (gtk:make-button :label "Run operation"))
+         (output            (gtk:make-text-view))
+         (output-buffer     (gtk:text-view-buffer output))
+         (output-scroll     (gtk:make-scrolled-window))
+         (status            (gtk:make-label
+                             :str "Loading current channel operations..."))
+         (dispatcher        (desktop-main-loop-dispatcher-create))
+         (catalog           nil)
+         (filtered          nil)
+         (catalog-subscription nil)
+         (selected          nil)
+         (request-generation 0)
+         (running-p         nil)
+         (closed-p          nil))
+    (setf (gtk:window-title window) "Caprilith capabilities"
+          (gtk:window-transient-for window) parent
+          (gtk:window-default-size window) '(900 820)
+          (gtk:window-child window) root
+          (gtk:widget-name root) "desktop-capabilities"
+          (gtk:widget-name list-box) "desktop-capability-list"
+          (gtk:widget-name search) "desktop-capability-search"
+          (gtk:widget-name arguments) "desktop-capability-arguments"
+          (gtk:widget-name output) "desktop-capability-output"
+          (gtk:widget-name run) "desktop-capability-run"
+          (gtk:widget-name console) "desktop-full-console"
+          (gtk:widget-margin-start root) 16
+          (gtk:widget-margin-end root) 16
+          (gtk:widget-margin-top root) 16
+          (gtk:widget-margin-bottom root) 16
+          (gtk:widget-hexpand-p search) t
+          (gtk:search-entry-placeholder-text search)
+          "Search all commands and tools"
+          (gtk:widget-size-request list-scroll) '(-1 230)
+          (gtk:scrolled-window-child list-scroll) list-box
+          (gtk:list-box-activate-on-single-click-p list-box) nil
+          (gtk:label-wrap-p description) t
+          (gtk:label-xalign description) 0.0
+          (gtk:label-max-width-chars description) 100
+          (gtk:widget-hexpand-p argument-title) t
+          (gtk:label-xalign argument-title) 0.0
+          (gtk:widget-sensitive-p run) nil
+          (gtk:text-view-wrap-mode arguments) gtk:+wrap-mode-word-char+
+          (gtk:text-buffer-text argument-buffer) "()"
+          (gtk:widget-size-request argument-scroll) '(-1 76)
+          (gtk:scrolled-window-child argument-scroll) arguments
+          (gtk:text-view-editable-p output) nil
+          (gtk:text-view-wrap-mode output) gtk:+wrap-mode-word-char+
+          (gtk:widget-vexpand-p output-scroll) t
+          (gtk:scrolled-window-child output-scroll) output
+          (gtk:label-xalign status) 0.0
+          (gtk:label-wrap-p status) t
+          (gtk:widget-tooltip-text console)
+          "Open this channel in the system terminal for auth, interactive commands, and arbitrary Lisp."
+          (gtk:widget-tooltip-text arguments)
+          "Enter native data, for example (:limit 10). Code is not evaluated here.")
+    (dolist (child (list search refresh console))
+      (gtk:box-append toolbar child))
+    (gtk:box-append actions argument-title)
+    (gtk:box-append actions run)
+    (dolist (child (list toolbar list-scroll description actions
+                         argument-scroll output-scroll status))
+      (gtk:box-append root child))
+    (labels ((post (function)
+               (desktop-main-loop-dispatcher-post dispatcher function))
+             (show-error (condition)
+               (setf (gtk:text-buffer-text output-buffer)
+                     (princ-to-string condition)))
+             (render-filter ()
+               (let ((query (string-downcase (gtk:editable-text search))))
+                 (setf filtered
+                       (remove-if-not
+                        (lambda (item)
+                          (search query
+                                  (string-downcase
+                                   (format nil "~A ~A ~A" (getf item :name)
+                                           (getf item :kind)
+                                           (getf item :description)))))
+                        catalog)
+                       selected nil
+                       (gtk:widget-sensitive-p run) nil)
+                 (gtk:list-box-remove-all list-box)
+                 (dolist (item filtered)
+                   (let ((label
+                           (gtk:make-label
+                            :str
+                            (format nil "~A  [~(~A~)]~A"
+                                    (getf item :name)
+                                    (getf item :kind)
+                                    (if (getf item :terminal-owning-p)
+                                        "  Full console"
+                                        "")))))
+                     (setf (gtk:label-xalign label) 0.0
+                           (gtk:widget-margin-start label) 8
+                           (gtk:widget-margin-end label) 8
+                           (gtk:widget-margin-top label) 6
+                           (gtk:widget-margin-bottom label) 6)
+                     (gtk:list-box-append list-box label)))
+                 (setf (gtk:label-text status)
+                       (format nil "~D operations. Channel ~A."
+                               (length filtered)
+                               (if catalog-subscription
+                                   (channel-subscription-identifier
+                                    catalog-subscription)
+                                   "disconnected")))))
+             (refresh-catalog ()
+               (let ((subscription
+                       (desktop-conversation-view-subscription view))
+                     (generation (incf request-generation)))
+                 (setf (gtk:label-text status)
+                       "Refreshing current channel operations...")
+                 (desktop-worker--run
+                  (lambda ()
+                    (handler-case
+                        (let* ((reply
+                                 (desktop-subscription-call subscription
+                                                            :operations))
+                               (value
+                                 (desktop-operations-view--native-value reply)))
+                          (post
+                           (lambda ()
+                             (when (and (not closed-p)
+                                        (= generation request-generation)
+                                        (eq subscription
+                                            (desktop-conversation-view-subscription
+                                             view)))
+                               (setf catalog (getf value :items)
+                                     catalog-subscription subscription)
+                               (render-filter)))))
+                      (error (condition)
+                        (post
+                         (lambda ()
+                           (when (= generation request-generation)
+                             (show-error condition))))))))))
+             (select-operation (row)
+               (when row
+                 (let ((item (nth (gtk:list-box-row-index row) filtered)))
+                   (when item
+                     (setf selected item
+                           (gtk:label-text description)
+                           (format nil "~A: ~A" (getf item :name)
+                                   (getf item :description))
+                           (gtk:text-buffer-text argument-buffer) "()"
+                           (gtk:widget-sensitive-p run)
+                           (and (not running-p)
+                                (not (getf item :terminal-owning-p)))
+                           (gtk:text-buffer-text output-buffer)
+                           (format nil
+                                   "~A~%~@[Arguments: ~A~%~]~@[~A~%~]~%~S"
+                                   (if (getf item :terminal-owning-p)
+                                       "Use Full console for this interactive operation."
+                                       "Supply a literal argument list, then choose Run operation.")
+                                   (getf item :argument-hint)
+                                   (getf item :help)
+                                   (getf item :argument-schema)))))))
+             (invoke-selected ()
+               (handler-case
+                   (let* ((item         selected)
+                          (subscription
+                            (desktop-conversation-view-subscription view))
+                          (arguments
+                            (desktop-capabilities-read-arguments
+                             (gtk:text-buffer-text argument-buffer))))
+                     (unless item
+                       (error 'desktop-capability-input-error
+                              :message "Select an operation first."))
+                     (unless (eq subscription catalog-subscription)
+                       (refresh-catalog)
+                       (error 'desktop-capability-input-error
+                              :message
+                              "The channel changed. Select an operation from its refreshed catalogue."))
+                     (when (getf item :terminal-owning-p)
+                       (error 'desktop-capability-input-error
+                              :message "Open Full console for this operation."))
+                     (unless running-p
+                       (setf running-p t
+                             (gtk:widget-sensitive-p run) nil
+                             (gtk:label-text status)
+                             (format nil "Running ~A..." (getf item :name)))
+                       (desktop-worker--run
+                        (lambda ()
+                          (handler-case
+                              (let* ((reply
+                                       (desktop-subscription-call
+                                        subscription :invoke
+                                        (getf item :name) arguments))
+                                     (value
+                                       (desktop-operations-view--native-value
+                                        reply))
+                                     (result (getf value :result))
+                                     (text
+                                       (if (stringp result)
+                                           result
+                                           (let ((*print-pretty* t)
+                                                 (*print-circle* t))
+                                             (desktop-capabilities-value-text
+                                              result)))))
+                                (post
+                                 (lambda ()
+                                   (setf (gtk:text-buffer-text output-buffer) text
+                                         (gtk:label-text status)
+                                         (format nil "~A: ~A"
+                                                 (getf item :name)
+                                                 (or (getf value :delivery)
+                                                     "completed"))))))
+                            (error (condition)
+                              (post (lambda () (show-error condition)))))
+                          (post
+                           (lambda ()
+                             (setf running-p nil
+                                   (gtk:widget-sensitive-p run)
+                                   (and selected
+                                        (not
+                                         (getf selected
+                                               :terminal-owning-p))))))))))
+                 (error (condition) (show-error condition))))
+             (open-console ()
+               (setf (gtk:widget-sensitive-p console) nil)
+               (desktop-worker--run
+                (lambda ()
+                  (handler-case
+                      (progn
+                        (desktop-capabilities-console-open view)
+                        (post
+                         (lambda ()
+                           (setf (gtk:label-text status)
+                                 "Full console opened on the current channel."))))
+                    (error (condition)
+                      (post (lambda () (show-error condition)))))
+                  (post
+                   (lambda () (setf (gtk:widget-sensitive-p console) t)))))))
+      (gtk:connect search "search-changed"
+                   (lambda (entry)
+                     (declare (ignore entry))
+                     (render-filter)))
+      (gtk:connect refresh "clicked"
+                   (lambda (button)
+                     (declare (ignore button))
+                     (refresh-catalog)))
+      (gtk:connect console "clicked"
+                   (lambda (button)
+                     (declare (ignore button))
+                     (open-console)))
+      (gtk:connect run "clicked"
+                   (lambda (button)
+                     (declare (ignore button))
+                     (invoke-selected)))
+      (gtk:connect list-box "row-selected"
+                   (lambda (list-box row)
+                     (declare (ignore list-box))
+                     (select-operation row)))
+      (gtk:connect window "close-request"
+                   (lambda (window)
+                     (declare (ignore window))
+                     (setf closed-p t)
+                     (desktop-main-loop-dispatcher-close dispatcher)
+                     nil))
+      (refresh-catalog))
+    (gtk:window-present window)
+    window))
 
 (-> desktop-operations-view--name-equal (t t) boolean)
 (defun desktop-operations-view--name-equal (left right)
@@ -395,12 +814,19 @@
 (-> desktop-operations-view-set-mutation-view
     (desktop-operations-view t) null)
 (defun desktop-operations-view-set-mutation-view (view mutation-view)
-  "Place MUTATION-VIEW at the top of VIEW without creating another controller."
+  "Mount the existing mutation controller's controls on VIEW's Desktop page."
   (setf (desktop-operations-view-mutation-view view) mutation-view)
   (when (and mutation-view
              (desktop-operations-view-widget view))
-    (gtk:box-prepend (desktop-operations-view-widget view)
-                     (desktop-mutation-view-widget mutation-view)))
+    (let ((target
+            (or
+             (desktop-widget-as
+              (desktop-widget-find-by-name (desktop-operations-view-widget view)
+                                           "desktop-controls-page")
+              "Box")
+             (desktop-operations-view-widget view))))
+      (gtk:box-prepend target
+                       (desktop-mutation-view-widget mutation-view))))
   nil)
 
 (-> desktop-operations-view-rebind
