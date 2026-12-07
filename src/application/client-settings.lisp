@@ -75,10 +75,11 @@
   (let* ((configuration (application-configuration application))
          (model         (config :model configuration))
          (provider      (config :model-provider configuration))
-         (item          (find-if (lambda (item)
-                                   (and (equal (getf item :id) model)
-                                        (or (null provider) (equal (getf item :provider) provider))))
-                                 (getf (application-client-models application) :items))))
+         (matches       (remove-if-not (lambda (item)
+                                         (and (equal (getf item :id) model)
+                                              (or (equal provider "") (equal (getf item :provider) provider))))
+                                       (getf (application-client-models application) :items)))
+         (item          (when (null (rest matches)) (first matches))))
     (cond
       ((not (and item (getf item :credential-stored-p)))
        (list :status ':setup-needed

@@ -1822,7 +1822,8 @@ peer that never advertised capture remains a valid attachment."
                              (lambda (configuration registration &key refresh-p)
                                (declare (ignore configuration))
                                (push refresh-p refreshes)
-                               (if (and stored (equal (provider-registration-name registration) "selection-a"))
+                               (if (and stored (member (provider-registration-name registration) '("selection-a" "deepseek")
+                                                       :test #'equal))
                                    ':available
                                    ':missing)))
                        (list 'provider-create
@@ -1847,6 +1848,11 @@ peer that never advertised capture remains a valid attachment."
                                   "stored credentials without recent verification stay unverified")
                      (test-assert (eq (getf fresh :status) ':verified)
                                   "verification inside the hour is recent"))
+                   (let ((ambiguous (status-for "shared" "" 10)))
+                     (test-assert (eq (getf ambiguous :status) ':setup-needed)
+                                  "an unqualified duplicate model ID does not borrow one provider's state"))
+                   (test-assert (eq (getf (status-for "v4" "" nil) :status) ':stored-unverified)
+                                "an unqualified model served by one provider uses that provider's state")
                    (test-assert (and refreshes (notany #'identity refreshes))
                                 "every credential lookup avoids refreshing")
                    (test-assert (null constructed)
