@@ -1750,6 +1750,14 @@ unfinished" :sequence 4))
                    (list :accepted (not (equal "job-3" (first arguments)))))
                   (:job-cancel
                    (list :accepted t))
+                  (:jobs
+                   (list :items (list (list :id "job-9" :role :explorer :state :running
+                                            :elapsed-seconds 12 :activity "reading"))))
+                  (:client-state
+                   (list :goal (list :objective "Fresh goal")
+                         :usage (list :context-used 100 :context-limit 200
+                                      :context-measured-p t)
+                         :live-job-count 1))
                   (:plan
                    (list :objective "Refreshed"
                          :steps (list (list :id "a" :text "one" :status :done)
@@ -1921,11 +1929,14 @@ unfinished" :sequence 4))
                    :steps ((:id "step-1" :text "one" :status :done))))
            (desktop-conversation-view--render view)
            (desktop-conversation-tests--check
-            (and (search "Activity" (gtk:label-text summary))
+            (and (equal "Plan complete" (gtk:label-text summary))
+                 (gtk:widget-visible-p
+                  (desktop-conversation-tests--part
+                   card "desktop-activity-open" "Button"))
                  (not (gtk:widget-visible-p
                        (desktop-conversation-tests--part
                         card "desktop-activity-details" "Button"))))
-            "a completed plan points to Activity instead of staying expanded")
+            "a completed plan offers Activity instead of staying expanded")
            (setf (desktop-subscription-plan subscription) '(:objective "" :steps nil))
            (desktop-conversation-view--render view)
            (desktop-conversation-tests--check
@@ -2137,3 +2148,95 @@ unfinished" :sequence 4))
                (equal "unsent draft" (gtk:text-buffer-text buffer)))
           "a card keeps rows, scroll pause, unread feedback and the draft")))))
   nil)
+
+(-> test-desktop-chat-live-job-event () null)
+(defun test-desktop-chat-live-job-event ()
+  "A job started mid-chat appears after the native tool event and takes native actions."
+  (let ((subscription
+          (desktop-conversation-tests--subscription
+           :snapshot
+           '(:entries ((:sequence 1 :kind :message :id "record:1" :role :user :text "go")))))
+        (calls (list nil)))
+    (test-call-with-function-replacements
+     (list (list 'desktop-subscription-call
+                 (desktop-conversation-tests--native-reply calls)))
+     (lambda ()
+       (desktop-operations-tests--with-pair
+        subscription
+        (lambda (view operations)
+          (flet ((drain ()
+                   (desktop-conversation-tests--drain-both view operations)))
+            (desktop-operations-tests--check
+             (null (desktop-conversation-tests--card view 1))
+             "no job card exists before the job starts")
+            (desktop-projection-apply
+             (desktop-conversation-view-projection view)
+             (list :record
+                   :record (list :tool-result :seq 3 :time 3 :tool "job.start"
+                                 :call-id "c1" :status :ok)
+                   :sequence 3))
+            (desktop-conversation-view--render view)
+            (drain)
+            (let* ((card    (desktop-conversation-tests--card view 1))
+                   (summary (and card
+                                 (gtk:label-text
+                                  (desktop-conversation-tests--part
+                                   card "desktop-activity-summary" "Label")))))
+              (desktop-operations-tests--check
+               (and summary
+                    (search "explorer" summary)
+                    (search "running" summary)
+                    (search "12s" summary)
+                    (search "reading" summary)
+                    (eql 1 (count :jobs (first calls) :key #'first)))
+               "the started job shows role, state, elapsed and activity after one native read")
+              (when (and summary (search "explorer" summary))
+                (setf (gtk:editable-text
+                       (desktop-conversation-tests--part
+                        card "desktop-activity-steer-input" "Entry"))
+                      "go on")
+                (desktop-conversation-tests--click
+                 (desktop-conversation-tests--part card "desktop-activity-steer" "Button"))
+                (drain)
+                (dotimes (attempt 2)
+                  (desktop-conversation-tests--click
+                   (desktop-conversation-tests--part card "desktop-activity-cancel" "Button")))
+                (drain)
+                (desktop-operations-tests--check
+                 (and (member '(:job-send "job-9" "go on") (first calls) :test #'equal)
+                      (member '(:job-cancel "job-9") (first calls) :test #'equal))
+                 "native steer and cancel reach the mid-chat job"))))))))
+    nil))
+
+(-> test-desktop-chat-client-state-update () null)
+(defun test-desktop-chat-client-state-update ()
+  "Context labels follow the native client state after a completed provider request."
+  (let ((subscription
+          (desktop-conversation-tests--subscription
+           :snapshot '(:client-state (:title "Chat"))))
+        (calls (list nil)))
+    (test-call-with-function-replacements
+     (list (list 'desktop-subscription-call
+                 (desktop-conversation-tests--native-reply calls)))
+     (lambda ()
+       (desktop-conversation-tests--with-view
+        subscription
+        (lambda (view)
+          (let ((label (desktop-widget-as
+                        (desktop-widget-find-by-name
+                         (desktop-conversation-view-widget view)
+                         "desktop-context-label")
+                        "Label")))
+            (desktop-projection-apply
+             (desktop-conversation-view-projection view)
+             (list :status :status :provider-request-completed :sequence 4))
+            (desktop-conversation-view--render view)
+            (desktop-main-loop-dispatcher-drain
+             (desktop-conversation-view-dispatcher view))
+            (desktop-conversation-view--render view)
+            (desktop-conversation-tests--check
+             (and (equal '((:client-state)) (first calls))
+                  (search "Fresh goal" (gtk:label-text label))
+                  (search "50%" (gtk:label-text label)))
+             "one completed request refreshes the labels from the native state"))))))
+    nil))

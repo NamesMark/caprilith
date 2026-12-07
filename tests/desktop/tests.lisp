@@ -87,6 +87,8 @@
     test-desktop-chat-activity-cards
     test-desktop-chat-activity-preserves-reading
     test-desktop-chat-context-labels
+    test-desktop-chat-live-job-event
+    test-desktop-chat-client-state-update
     test-desktop-chat-approval-reconnect
     test-desktop-conversation-streaming-cleared
     test-desktop-composer-new-chat-button
@@ -105,6 +107,7 @@
     test-desktop-shell-composer-help
     test-desktop-shell-registry-teardown
     test-desktop-shell-approval-in-chat
+    test-desktop-shell-completed-plan-opens-activity
     test-desktop-shell-approval-scrolls-into-view
     test-desktop-capri-sprite-clips
     test-desktop-capri-frame-timing

@@ -513,6 +513,32 @@ windows immediately; a deferred test closes them from its own later callback."
           "settings never appear in the chat flow")))))
   nil)
 
+(-> test-desktop-shell-completed-plan-opens-activity () null)
+(defun test-desktop-shell-completed-plan-opens-activity ()
+  "A completed plan card opens the existing Activity page."
+  (let ((subscription
+          (desktop-shell-tests--subscription
+           :snapshot '(:entries ((:sequence 1 :kind :message :id "record:1"
+                                  :role :user :text "go"))))))
+    (setf (desktop-subscription-plan subscription)
+          '(:objective "Ship" :steps ((:id "a" :text "one" :status :done))))
+    (desktop-shell-tests--with-shell
+     subscription
+     (lambda (shell)
+       (let ((button (desktop-widget-find-by-name
+                      (desktop-conversation-view-widget
+                       (desktop-shell-conversation-view shell))
+                      "desktop-activity-open")))
+         (desktop-shell-tests--check
+          (and button (eq :chat (desktop-shell-page shell)))
+          "the completed plan offers Activity while chat is showing")
+         (when button
+           (desktop-shell-tests--click button))
+         (desktop-shell-tests--check
+          (eq :activity (desktop-shell-page shell))
+          "the plan action shows the existing Activity page")))))
+  nil)
+
 (-> desktop-shell-tests--pointer-key (t) integer)
 (defun desktop-shell-tests--pointer-key (widget)
   "Return WIDGET's pointer address as the shell registry key."

@@ -109,6 +109,16 @@ The state carries the sequence cursor, metadata, :entries, :streaming-text,
   (with-lock-held ((desktop-projection-lock projection))
     (copy-tree (desktop-projection-contents projection))))
 
+(-> desktop-projection-note-native (desktop-projection keyword t) null)
+(defun desktop-projection-note-native (projection key value)
+  "Replace PROJECTION's :jobs or :client-state with a fresh native read of it."
+  (when (member key '(:jobs :client-state))
+    (with-lock-held ((desktop-projection-lock projection))
+      (let ((state (copy-list (desktop-projection-contents projection))))
+        (setf (getf state key) (copy-tree value))
+        (setf (desktop-projection-contents projection) state))))
+  nil)
+
 (-> desktop-projection-note-submission (desktop-projection t) null)
 (defun desktop-projection-note-submission (projection submission-id)
   "Record SUBMISSION-ID so a repeated submission can be recognized."

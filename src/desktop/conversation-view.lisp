@@ -168,7 +168,8 @@
   (history-rows nil)
   context-label
   (job-actions nil)
-  (plan-signature :unset))
+  (refresh-signatures nil)
+  (activity-function nil))
 
 (-> desktop-conversation-view-attachment (desktop-conversation-view) (option list))
 (defun desktop-conversation-view-attachment (view)
@@ -373,19 +374,21 @@ the row, its Copy control and their focus survive."
 
 (-> desktop-chat-activity-card
     (list &key (:details-function function) (:steer-function function)
-          (:cancel-function function))
+          (:cancel-function function) (:activity-function function))
     (values t function &optional))
 (defun desktop-chat-activity-card
-    (item &key details-function steer-function cancel-function)
+    (item &key details-function steer-function cancel-function activity-function)
   "Build a collapsed activity card for ITEM, and a function applying an updated ITEM.
 
 DETAILS-FUNCTION receives the item and a function that shows fetched text.
 STEER-FUNCTION receives a job identifier and text. CANCEL-FUNCTION receives a
-job identifier and is called only after a second, confirming click."
+job identifier and is called only after a second, confirming click.
+ACTIVITY-FUNCTION opens the Activity page for an item that asks for it."
   (let ((card         (gtk:make-box :orientation gtk:+orientation-vertical+ :spacing 4))
         (header       (gtk:make-box :orientation gtk:+orientation-horizontal+ :spacing 8))
         (summary      (gtk:make-label :str ""))
         (toggle       (gtk:make-button :label "Details"))
+        (open-button  (gtk:make-button :label "Open Activity"))
         (body         (gtk:make-box :orientation gtk:+orientation-vertical+ :spacing 4))
         (detail       (gtk:make-label :str ""))
         (actions      (gtk:make-box :orientation gtk:+orientation-horizontal+ :spacing 6))
@@ -415,6 +418,7 @@ job identifier and is called only after a second, confirming click."
                  (setf (gtk:label-text summary) label
                        (gtk:widget-tooltip-text summary) label
                        (gtk:widget-visible-p toggle) (not (null (or text job-id)))
+                       (gtk:widget-visible-p open-button) (not (null (getf current :open-activity-p)))
                        (gtk:button-label toggle) (if expanded-p "Hide" "Details")
                        (gtk:widget-visible-p body) expanded-p
                        (gtk:widget-visible-p detail) expanded-p
@@ -448,6 +452,7 @@ job identifier and is called only after a second, confirming click."
       (setf (gtk:widget-name card) "desktop-activity-card"
             (gtk:widget-name summary) "desktop-activity-summary"
             (gtk:widget-name toggle) "desktop-activity-details"
+            (gtk:widget-name open-button) "desktop-activity-open"
             (gtk:widget-name detail) "desktop-activity-detail"
             (gtk:widget-name input) "desktop-activity-steer-input"
             (gtk:widget-name steer) "desktop-activity-steer"
@@ -466,6 +471,7 @@ job identifier and is called only after a second, confirming click."
       (gtk:widget-add-css-class toggle "flat")
       (gtk:box-append header summary)
       (gtk:box-append header toggle)
+      (gtk:box-append header open-button)
       (gtk:box-append actions input)
       (gtk:box-append actions steer)
       (gtk:box-append actions cancel)
@@ -474,6 +480,10 @@ job identifier and is called only after a second, confirming click."
       (gtk:box-append card header)
       (gtk:box-append card body)
       (gtk:connect toggle "clicked" (lambda (button) (declare (ignore button)) (toggle-details)))
+      (gtk:connect open-button "clicked"
+                   (lambda (button)
+                     (declare (ignore button))
+                     (when activity-function (funcall activity-function))))
       (gtk:connect steer "clicked" (lambda (button) (declare (ignore button)) (send-steer)))
       (gtk:connect cancel "clicked" (lambda (button) (declare (ignore button)) (request-cancel)))
       (refresh)
@@ -656,7 +666,7 @@ job identifier and is called only after a second, confirming click."
     (when steps
       (if (= done (length steps))
           (list :kind :plan-card :id +desktop-chat-plan-card-id+ :title "Plan"
-                :summary "complete, see Activity")
+                :summary "complete" :open-activity-p t)
           (list :kind    :plan-card
                 :id      +desktop-chat-plan-card-id+
                 :title   "Plan"
@@ -710,8 +720,9 @@ A job with a completion entry is finished whatever a stale row still says."
     (append (or entry
                 (list :kind    :job
                       :id      (format nil "job:~A" job-id)
-                      :title   (format nil "Job ~A" job-id)
-                      :summary (format nil "~(~A~)~@[ ~A~]" (getf row :state)
+                      :title   (format nil "Job ~(~A~)" (or (getf row :role) job-id))
+                      :summary (format nil "~(~A~)~@[ ~Ds~]~@[ ~A~]" (getf row :state)
+                                       (getf row :elapsed-seconds)
                                        (getf row :activity))))
             (list :job-id  job-id
                   :live-p  (not (null live-p))
@@ -817,6 +828,10 @@ refusal makes ACTION available again; an acceptance keeps it spent."
           (lambda (operations settled)
             (desktop-operations-view-job-send
              operations job-id text :settled-function settled))))
+       :activity-function
+       (lambda ()
+         (when-let ((function (desktop-conversation-view-activity-function view)))
+           (funcall function)))
        :cancel-function
        (lambda (job-id)
          (desktop-conversation-view--act-on-job
@@ -825,31 +840,75 @@ refusal makes ACTION available again; an acceptance keeps it spent."
             (desktop-operations-view-job-cancel
              operations job-id :settled-function settled)))))))
 
-(-> desktop-conversation-view--refresh-plan (desktop-conversation-view list) null)
-(defun desktop-conversation-view--refresh-plan (view state)
-  "Read the native plan again after a plan activity entry changed.
+(-> desktop-conversation-view--reread (desktop-conversation-view keyword function) null)
+(defun desktop-conversation-view--reread (view command apply)
+  "Read native COMMAND on a worker and APPLY its value on the main loop, then render."
+  (let ((subscription (desktop-conversation-view-subscription view)))
+    (desktop-conversation-view--post-worker
+     view
+     (lambda ()
+       (handler-case
+           (let ((value (desktop-operations-view--native-value
+                         (desktop-operations-view--call-on subscription command))))
+             (desktop-conversation-view--post-main
+              view
+              (lambda ()
+                (funcall apply value)
+                (desktop-conversation-view--render view))))
+         (error ()
+           nil)))))
+  nil)
 
-The snapshot already carries the plan, so the first render only records the
-entries it saw."
-  (let ((signature    (remove-if-not (lambda (entry) (eq (getf entry :kind) :plan))
-                                     (getf state :entries)))
-        (previous     (desktop-conversation-view-plan-signature view))
-        (subscription (desktop-conversation-view-subscription view)))
-    (setf (desktop-conversation-view-plan-signature view) signature)
-    (unless (or (eq previous :unset) (equal previous signature))
-      (desktop-conversation-view--post-worker
-       view
-       (lambda ()
-         (handler-case
-             (let ((plan (desktop-operations-view--native-value
-                          (desktop-operations-view--call-on subscription :plan))))
-               (desktop-conversation-view--post-main
-                view
-                (lambda ()
-                  (setf (desktop-subscription-plan subscription) plan)
-                  (desktop-conversation-view--render view))))
-           (error ()
-             nil))))))
+(-> desktop-conversation-view--refresh-native (desktop-conversation-view list) null)
+(defun desktop-conversation-view--refresh-native (view state)
+  "Read the plan, jobs and client state again when the native events that change them arrive.
+
+The native channel publishes no job lifecycle event, so a job tool's record, a
+job completion and the live-job count mark the moments a job can have changed,
+and each completed provider request, counted on the status edge, marks new
+context usage. The snapshot already
+carries every value, so the first render only records what it saw."
+  (let* ((entries      (getf state :entries))
+         (subscription (desktop-conversation-view-subscription view))
+         (projection   (desktop-conversation-view-projection view))
+         (jobs         (list (remove-if-not
+                              (lambda (entry) (member (getf entry :kind) '(:tool :job)))
+                              entries)
+                             (let ((channel (getf state :channel-state)))
+                               (and (consp channel)
+                                    (getf (if (oddp (length channel)) (rest channel) channel)
+                                          :job-live-count)))))
+         (previous     (desktop-conversation-view-refresh-signatures view))
+         (status       (getf state :status))
+         (requests     (+ (getf previous :requests 0)
+                          (if (and (eq status :provider-request-completed)
+                                   (not (eq status (getf previous :status))))
+                              1
+                              0)))
+         (signatures   (list :plan     (remove-if-not
+                                        (lambda (entry) (eq (getf entry :kind) :plan))
+                                        entries)
+                             :jobs     jobs
+                             :state    (list jobs requests)
+                             :status   status
+                             :requests requests)))
+    (setf (desktop-conversation-view-refresh-signatures view) signatures)
+    (when previous
+      (flet ((changed-p (key)
+               (not (equal (getf previous key) (getf signatures key)))))
+        (when (changed-p :plan)
+          (desktop-conversation-view--reread
+           view :plan
+           (lambda (plan) (setf (desktop-subscription-plan subscription) plan))))
+        (when (changed-p :jobs)
+          (desktop-conversation-view--reread
+           view :jobs
+           (lambda (rows) (desktop-projection-note-native projection :jobs rows))))
+        (when (changed-p :state)
+          (desktop-conversation-view--reread
+           view :client-state
+           (lambda (client)
+             (desktop-projection-note-native projection :client-state client)))))))
   nil)
 
 (-> desktop-conversation-view--context-text (list) string)
@@ -1080,7 +1139,7 @@ reachable while jobs and settings remain on the activity page."
                                  view))))))
         (setf (desktop-conversation-view-last-approval-id view) approval-id)
         (desktop-conversation-view--render-channels view state)
-        (desktop-conversation-view--refresh-plan view state)
+        (desktop-conversation-view--refresh-native view state)
         (desktop-conversation-view--render-context view state)
         (desktop-conversation-view--render-messages
          view state :scroll-p at-end-p)
@@ -1381,7 +1440,7 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
         (desktop-conversation-view-scroll-handler view) nil
         (desktop-conversation-view-history-rows view) nil
         (desktop-conversation-view-job-actions view) nil
-        (desktop-conversation-view-plan-signature view) :unset)
+        (desktop-conversation-view-refresh-signatures view) nil)
   (gtk:list-box-remove-all (desktop-conversation-view-history-list view))
   (let ((operations (desktop-conversation-view-operations-view view)))
     (when operations
