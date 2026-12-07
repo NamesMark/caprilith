@@ -834,7 +834,8 @@
   test-client-protocol-packet-limit
   test-client-protocol-cursor-tail
   test-client-protocol-write-failure
-  test-application-client-provider-readiness)
+  test-application-client-provider-readiness
+  test-application-client-provider-readiness-unset-provider)
 
 (define-test-suite client-evaluation
   test-client-evaluation-request
