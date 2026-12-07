@@ -325,32 +325,41 @@
           t
           nil))))
 
-(-> desktop-chat-message-row (t) t)
+(-> desktop-chat-message-row (t) (values t function &optional))
 (defun desktop-chat-message-row (message)
-  "Build a wrapping, selectable message with an explicit plain-text Copy action."
+  "Build a wrapping, selectable message with an explicit plain-text Copy action.
+
+The second value swaps in an updated MESSAGE, replacing only the text body so
+the row, its Copy control and their focus survive."
   (let ((row    (gtk:make-box :orientation gtk:+orientation-horizontal+ :spacing 8))
-        (label  (desktop-chat-render-message
-                 message
-                 :streaming-p (and (consp message)
-                                   (evenp (length message))
-                                   (getf message :streaming-p))))
         (button (gtk:make-button :label "Copy"))
-        (text   (desktop-chat-message-text message)))
-    (setf (gtk:widget-name row) "desktop-message-row"
-          (gtk:widget-name button) "desktop-message-copy"
-          (gtk:widget-valign button) gtk:+align-start+
-          (gtk:widget-sensitive-p button) (plusp (length text))
-          (gtk:widget-tooltip-text button)
-          (if (plusp (length text)) "Copy message text" "No text to copy")
-          (gtk:widget-margin-top row) 4
-          (gtk:widget-margin-bottom row) 4)
-    (gtk:widget-add-css-class button "flat")
-    (gtk:connect button "clicked"
-                 (lambda (clicked)
-                   (desktop-chat-copy-message clicked text)))
-    (gtk:box-append row label)
-    (gtk:box-append row button)
-    row))
+        (body   nil)
+        (text   ""))
+    (flet ((show (next)
+             (let ((rendered (desktop-chat-render-message
+                              next
+                              :streaming-p (and (consp next)
+                                                (evenp (length next))
+                                                (getf next :streaming-p)))))
+               (when body (gtk:box-remove row body))
+               (gtk:box-prepend row rendered)
+               (setf body rendered
+                     text (desktop-chat-message-text next)
+                     (gtk:widget-sensitive-p button) (plusp (length text))
+                     (gtk:widget-tooltip-text button)
+                     (if (plusp (length text)) "Copy message text" "No text to copy")))))
+      (setf (gtk:widget-name row) "desktop-message-row"
+            (gtk:widget-name button) "desktop-message-copy"
+            (gtk:widget-valign button) gtk:+align-start+
+            (gtk:widget-margin-top row) 4
+            (gtk:widget-margin-bottom row) 4)
+      (gtk:widget-add-css-class button "flat")
+      (gtk:connect button "clicked"
+                   (lambda (clicked)
+                     (desktop-chat-copy-message clicked text)))
+      (gtk:box-append row button)
+      (show message)
+      (values row #'show))))
 
 (-> desktop-chat-focus-shortcut-p (t t) boolean)
 (defun desktop-chat-focus-shortcut-p (key-value modifiers)
@@ -502,11 +511,12 @@
     (progn (remhash view *desktop-chat-unread*) nil)))
 
 (defstruct (desktop-chat-history-row
-            (:constructor desktop-chat-history-row-create (key entry row)))
-  "One entry's list-box row, kept while the entry's text and key stay put."
+            (:constructor desktop-chat-history-row-create (key entry row update)))
+  "One entry's list-box row and the function that updates its message in place."
   (key nil :read-only t)
   entry
-  (row nil :read-only t))
+  (row nil :read-only t)
+  (update nil :read-only t))
 
 (-> desktop-conversation-view--entry-key (list) string)
 (defun desktop-conversation-view--entry-key (entry)
@@ -515,7 +525,7 @@
 
 (-> desktop-conversation-view--reconcile-rows (desktop-conversation-view list) boolean)
 (defun desktop-conversation-view--reconcile-rows (view entries)
-  "Make VIEW's history rows match ENTRIES, rebuilding only new or changed rows.
+  "Make VIEW's history rows match ENTRIES, building new rows and updating changed ones.
 
 Return whether any row was added, replaced or removed."
   (let* ((history  (desktop-conversation-view-history-list view))
@@ -548,17 +558,18 @@ Return whether any row was added, replaced or removed."
                                       :test #'equal)
           do (cond
                ((null record)
-                (gtk:list-box-insert history (desktop-chat-message-row entry) index)
-                (setf changed-p t)
-                (push (desktop-chat-history-row-create
-                       key entry (gtk:list-box-get-row-at-index history index))
-                      current))
+                (multiple-value-bind (widget update) (desktop-chat-message-row entry)
+                  (gtk:list-box-insert history widget index)
+                  (setf changed-p t)
+                  (push (desktop-chat-history-row-create
+                         key entry (gtk:list-box-get-row-at-index history index)
+                         update)
+                        current)))
                ((equal entry (desktop-chat-history-row-entry record))
                 (push record current))
                (t
-                (setf (gtk:list-box-row-child (desktop-chat-history-row-row record))
-                      (desktop-chat-message-row entry)
-                      (desktop-chat-history-row-entry record) entry
+                (funcall (desktop-chat-history-row-update record) entry)
+                (setf (desktop-chat-history-row-entry record) entry
                       changed-p t)
                 (push record current))))
     (setf (desktop-conversation-view-history-rows view) (nreverse current))

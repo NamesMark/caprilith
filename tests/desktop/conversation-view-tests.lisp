@@ -1064,14 +1064,14 @@
           "a new record applies")
          (let ((rows    0)
                (removed 0)
-               (make-row   (symbol-function 'desktop-chat-message-row))
+               (make-body  (symbol-function 'desktop-chat-render-message))
                (remove-all (symbol-function 'gtk:list-box-remove-all)))
            (test-call-with-function-replacements
             (list
-             (list 'desktop-chat-message-row
-                   (lambda (message)
+             (list 'desktop-chat-render-message
+                   (lambda (message &rest options)
                      (incf rows)
-                     (funcall make-row message)))
+                     (apply make-body message options)))
              (list 'gtk:list-box-remove-all
                    (lambda (list-box)
                      (incf removed)
@@ -1080,7 +1080,7 @@
               (desktop-conversation-view--render view)))
            (desktop-conversation-tests--check
             (and (eql 1 rows) (eql 0 removed))
-            "a durable answer rebuilds only the streaming row"))
+            "a durable answer renders only the streaming row's body"))
          (desktop-conversation-tests--check
           (desktop-conversation-tests--same-widget-p
            row (desktop-conversation-tests--history-message-row history 0))
@@ -1628,4 +1628,87 @@ unfinished" :sequence 4))
                (not (desktop-chat-following-p view))
                (equal "unsent draft" (gtk:text-buffer-text buffer)))
           "scroll pause and draft survive the removal")))))
+  nil)
+
+(-> test-desktop-chat-stream-surface-identity () null)
+(defun test-desktop-chat-stream-surface-identity ()
+  "Each delta replaces only the stream's text body, never its row or Copy control."
+  (let ((subscription
+          (desktop-conversation-tests--subscription
+           :snapshot '(:entries ((:sequence 1 :kind :message :id "record:1"
+                                  :role :user :text "question"))))))
+    (desktop-conversation-tests--with-view
+     subscription
+     (lambda (view)
+       (let* ((projection (desktop-conversation-view-projection view))
+              (history    (desktop-conversation-view-history-list view))
+              (other-box  (gtk:widget-first-child
+                           (gtk:list-box-get-row-at-index history 0)))
+              (writes     nil))
+         (flet ((copy-text (button)
+                  (setf writes nil)
+                  (test-call-with-function-replacements
+                   (list (list 'desktop-chat--write-clipboard
+                               (lambda (widget text)
+                                 (declare (ignore widget))
+                                 (push text writes)
+                                 nil))
+                         (list 'gtk:timeout-add
+                               (lambda (milliseconds function)
+                                 (declare (ignore milliseconds function))
+                                 0)))
+                   (lambda () (desktop-conversation-tests--click button)))
+                  (first writes)))
+           (desktop-projection-apply
+            projection (list :text :delta "Hello" :sequence 2))
+           (desktop-conversation-view--render view)
+           (let* ((row    (gtk:list-box-get-row-at-index history 1))
+                  (box    (gtk:widget-first-child row))
+                  (body   (gtk:widget-first-child box))
+                  (button (desktop-widget-find-by-name box "desktop-message-copy")))
+             (desktop-projection-apply
+              projection (list :text :delta " **world**" :sequence 3))
+             (desktop-conversation-view--render view)
+             (desktop-conversation-tests--check
+              (and (desktop-conversation-tests--same-widget-p
+                    row (gtk:list-box-get-row-at-index history 1))
+                   (desktop-conversation-tests--same-widget-p
+                    box (gtk:widget-first-child row))
+                   (desktop-conversation-tests--same-widget-p
+                    button (desktop-widget-find-by-name
+                            box "desktop-message-copy")))
+              "a delta keeps the stream row, its outer child and Copy control")
+             (desktop-conversation-tests--check
+              (and (not (desktop-conversation-tests--same-widget-p
+                         body (gtk:widget-first-child box)))
+                   (equal "Hello world"
+                          (desktop-conversation-tests--label-text box)))
+              "a delta replaces only the text body")
+             (desktop-conversation-tests--check
+              (desktop-conversation-tests--same-widget-p
+               other-box (gtk:widget-first-child
+                          (gtk:list-box-get-row-at-index history 0)))
+              "a delta leaves other rows untouched")
+             (desktop-conversation-tests--check
+              (equal "Hello **world**" (copy-text button))
+              "Copy returns the current streamed source text")
+             (desktop-projection-apply
+              projection
+              (list :record :record
+                    (list :message :seq 4 :time 104 :role :assistant
+                          :content "Hello **world**!")
+                    :sequence 4))
+             (desktop-conversation-view--render view)
+             (desktop-conversation-tests--check
+              (and (desktop-conversation-tests--same-widget-p
+                    row (gtk:list-box-get-row-at-index history 1))
+                   (desktop-conversation-tests--same-widget-p
+                    box (gtk:widget-first-child row))
+                   (desktop-conversation-tests--same-widget-p
+                    button (desktop-widget-find-by-name
+                            box "desktop-message-copy")))
+              "the durable answer adopts the stream row and Copy control")
+             (desktop-conversation-tests--check
+              (equal "Hello **world**!" (copy-text button))
+              "Copy returns the durable answer's original text")))))))
   nil)
