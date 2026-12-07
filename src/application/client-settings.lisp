@@ -69,6 +69,27 @@
                              collect (application-client--model-item application registration model
                                                                     :stored-p stored-p))))))
 
+(-> application-client--provider-readiness (application) list)
+(defun application-client--provider-readiness (application)
+  "Return whether the selected model's provider has stored or recently verified credentials."
+  (let* ((configuration (application-configuration application))
+         (model         (config :model configuration))
+         (provider      (config :model-provider configuration))
+         (item          (find-if (lambda (item)
+                                   (and (equal (getf item :id) model)
+                                        (or (null provider) (equal (getf item :provider) provider))))
+                                 (getf (application-client-models application) :items))))
+    (cond
+      ((not (and item (getf item :credential-stored-p)))
+       (list :status ':setup-needed
+             :reason "Add credentials for the selected model's provider."))
+      ((getf item :recently-verified-p)
+       (list :status ':verified
+             :reason "Credentials were accepted recently."))
+      (t
+       (list :status ':stored-unverified
+             :reason "Credentials stored. The next message will verify them.")))))
+
 (-> application-client-set-setting (application symbol t) list)
 (defun application-client-set-setting (application name value)
   "Apply one existing adjustable setting and return its complete native item."

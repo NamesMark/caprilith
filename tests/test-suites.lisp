@@ -833,7 +833,8 @@
   test-client-protocol-version-tolerance
   test-client-protocol-packet-limit
   test-client-protocol-cursor-tail
-  test-client-protocol-write-failure)
+  test-client-protocol-write-failure
+  test-application-client-provider-readiness)
 
 (define-test-suite client-evaluation
   test-client-evaluation-request

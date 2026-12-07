@@ -146,7 +146,7 @@
           :live-job-count  (application-client-live-job-count application)
           :goal            (application-client--goal application)
           :plan-present-p  (not (null (plan-load configuration)))
-          :health          :ready
+          :provider-readiness (application-client--provider-readiness application)
           :report          nil)))
 
 (-> application-client-run (application keyword &rest t) list)
