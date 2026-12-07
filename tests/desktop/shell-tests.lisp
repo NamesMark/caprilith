@@ -536,7 +536,19 @@ windows immediately; a deferred test closes them from its own later callback."
            (desktop-shell-tests--click button))
          (desktop-shell-tests--check
           (eq :activity (desktop-shell-page shell))
-          "the plan action shows the existing Activity page")))))
+          "the plan action shows the existing Activity page")
+         (let* ((section (desktop-widget-find-by-name
+                          (desktop-operations-view-widget
+                           (desktop-shell-operations-view shell))
+                          "desktop-plan-section"))
+                (text    (and section
+                              (gtk:label-text (desktop-widget-as section "Label")))))
+           (desktop-shell-tests--check
+            (and section
+                 (gtk:widget-visible-p section)
+                 (search "Ship" text)
+                 (search "1. [done] one" text))
+            "Activity shows the completed plan's objective and ordered steps"))))))
   nil)
 
 (-> desktop-shell-tests--pointer-key (t) integer)

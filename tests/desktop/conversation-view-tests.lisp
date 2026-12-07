@@ -2240,3 +2240,72 @@ unfinished" :sequence 4))
                   (search "50%" (gtk:label-text label)))
              "one completed request refreshes the labels from the native state"))))))
     nil))
+
+(-> test-desktop-chat-stale-native-read () null)
+(defun test-desktop-chat-stale-native-read ()
+  "A native read that answers after a reconnect or channel switch changes nothing."
+  (let* ((subscription
+           (desktop-conversation-tests--subscription
+            :snapshot '(:entries ((:sequence 1 :kind :message :id "record:1"
+                                   :role :user :text "go")))))
+         (other        (desktop-conversation-tests--subscription
+                        :snapshot '(:jobs (:items ((:id "other" :state :running))))))
+         (calls        (list nil))
+         (pending      (list nil))
+         (entries      '((:sequence 1 :kind :message :id "record:1" :role :user :text "go")
+                         (:sequence 2 :kind :plan :id "tool:p" :title "plan.update"
+                          :summary "completed")
+                         (:sequence 3 :kind :tool :id "tool:t" :title "job.start"
+                          :summary "completed"))))
+    (test-call-with-function-replacements
+     (list (list 'desktop-subscription-call
+                 (desktop-conversation-tests--native-reply calls)))
+     (lambda ()
+       (desktop-conversation-tests--with-view
+        subscription
+        (lambda (view)
+          (let ((projection (desktop-conversation-view-projection view)))
+            (flet ((run-pending ()
+                     (dolist (worker (reverse (first pending)))
+                       (funcall worker))
+                     (setf (first pending) nil)
+                     (desktop-main-loop-dispatcher-drain
+                      (desktop-conversation-view-dispatcher view))))
+              (desktop-projection-reset projection (list :sequence 5 :entries entries))
+              (desktop-conversation-view--render view)
+              (desktop-conversation-tests--check
+               (eql 3 (length (first pending)))
+               "a changed plan, job tool and request each start one native read")
+              (desktop-projection-reset
+               projection
+               (list :sequence 9 :entries entries
+                     :jobs '(:items ((:id "fresh" :state :running)))
+                     :client-state '(:title "fresh")))
+              (setf (desktop-subscription-plan subscription)
+                    '(:objective "Fresh" :steps ((:id "a" :text "one" :status :doing))))
+              (run-pending)
+              (let ((state (desktop-projection-state projection)))
+                (desktop-conversation-tests--check
+                 (and (equal '(:items ((:id "fresh" :state :running))) (getf state :jobs))
+                      (equal '(:title "fresh") (getf state :client-state))
+                      (equal "Fresh"
+                             (getf (desktop-subscription-plan subscription) :objective)))
+                 "replies from before the reconnect snapshot are ignored"))
+              (desktop-projection-reset
+               projection
+               (list :sequence 12
+                     :entries (append entries
+                                      '((:sequence 4 :kind :tool :id "tool:u"
+                                         :title "job.start" :summary "completed")))))
+              (desktop-conversation-view--render view)
+              (desktop-conversation-view--adopt view other)
+              (run-pending)
+              (desktop-conversation-tests--check
+               (and (equal '(:items ((:id "other" :state :running)))
+                           (getf (desktop-projection-state
+                                  (desktop-conversation-view-projection view))
+                                 :jobs))
+                    (null (desktop-subscription-plan other)))
+               "replies from before a channel switch never reach the new channel"))))
+        :worker-function (lambda (worker) (push worker (first pending))))))
+    nil))

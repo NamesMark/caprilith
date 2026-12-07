@@ -89,6 +89,7 @@
     test-desktop-chat-context-labels
     test-desktop-chat-live-job-event
     test-desktop-chat-client-state-update
+    test-desktop-chat-stale-native-read
     test-desktop-chat-approval-reconnect
     test-desktop-conversation-streaming-cleared
     test-desktop-composer-new-chat-button

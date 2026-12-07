@@ -10,7 +10,10 @@
    :read-only t)
   (contents
    nil
-   :type list))
+   :type list)
+  (epoch
+   0
+   :type integer))
 
 (-> desktop-projection--upsert-entry (list t) list)
 (defun desktop-projection--upsert-entry (state entry)
@@ -87,7 +90,9 @@ sequence, so a late older update is ignored."
 
 (-> desktop-projection-reset (desktop-projection t) null)
 (defun desktop-projection-reset (projection snapshot)
-  "Atomically replace PROJECTION's state with SNAPSHOT.
+  "Atomically replace PROJECTION's state with SNAPSHOT and start a new epoch.
+
+A native read that began in an earlier epoch is stale once this returns.
 
 SNAPSHOT is a plist carrying :sequence, :record-sequence, the channel and
 conversation metadata, :entries, :pending-approval, :jobs, :settings,
@@ -95,6 +100,7 @@ conversation metadata, :entries, :pending-approval, :jobs, :settings,
   (let ((state (desktop-projection--initial-state
                 (if (listp snapshot) snapshot nil) nil)))
     (with-lock-held ((desktop-projection-lock projection))
+      (incf (desktop-projection-epoch projection))
       (setf (desktop-projection-contents projection) state)))
   nil)
 

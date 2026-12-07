@@ -658,6 +658,24 @@ ACTIVITY-FUNCTION opens the Activity page for an item that asks for it."
 (defparameter +desktop-chat-plan-card-id+ "plan-card"
   "The row key of the single current-plan card.")
 
+(-> desktop-chat-plan-text (list) string)
+(defun desktop-chat-plan-text (plan)
+  "Return PLAN's objective and numbered steps with their statuses, within the semantic limits."
+  (bounded-string
+   (format nil "~A~{~%~A~}"
+           (bounded-string
+            (or (getf plan :objective) "")
+            :limit *application-client-conversation-history-summary-limit*)
+           (loop for step in (getf plan :steps)
+                 for position from 1
+                 collect (format nil "~D. [~(~A~)] ~A" position
+                                 (getf step :status)
+                                 (bounded-string
+                                  (or (getf step :text) "")
+                                  :limit
+                                  *application-client-conversation-history-summary-limit*))))
+   :limit *application-client-conversation-history-detail-limit*))
+
 (-> desktop-conversation-view--plan-item (t) (option list))
 (defun desktop-conversation-view--plan-item (plan)
   "Return the bounded card item for PLAN, or NIL when it has no steps."
@@ -671,21 +689,7 @@ ACTIVITY-FUNCTION opens the Activity page for an item that asks for it."
                 :id      +desktop-chat-plan-card-id+
                 :title   "Plan"
                 :summary (format nil "~D of ~D complete" done (length steps))
-                :detail
-                (bounded-string
-                 (format nil "~A~{~%~A~}"
-                         (bounded-string
-                          (or (getf plan :objective) "")
-                          :limit *application-client-conversation-history-summary-limit*)
-                         (loop for step in steps
-                               for position from 1
-                               collect (format nil "~D. [~(~A~)] ~A" position
-                                               (getf step :status)
-                                               (bounded-string
-                                                (or (getf step :text) "")
-                                                :limit
-                                                *application-client-conversation-history-summary-limit*))))
-                 :limit *application-client-conversation-history-detail-limit*))))))
+                :detail  (desktop-chat-plan-text plan))))))
 
 (-> desktop-conversation-view--job-actions (desktop-conversation-view string) list)
 (defun desktop-conversation-view--job-actions (view job-id)
@@ -842,8 +846,13 @@ refusal makes ACTION available again; an acceptance keeps it spent."
 
 (-> desktop-conversation-view--reread (desktop-conversation-view keyword function) null)
 (defun desktop-conversation-view--reread (view command apply)
-  "Read native COMMAND on a worker and APPLY its value on the main loop, then render."
-  (let ((subscription (desktop-conversation-view-subscription view)))
+  "Read native COMMAND on a worker and APPLY its value on the main loop, then render.
+
+The value is dropped when a reconnect snapshot began a new projection epoch
+after the read started, so only an authoritative snapshot ever replaces state."
+  (let* ((subscription (desktop-conversation-view-subscription view))
+         (projection   (desktop-conversation-view-projection view))
+         (epoch        (desktop-projection-epoch projection)))
     (desktop-conversation-view--post-worker
      view
      (lambda ()
@@ -853,8 +862,9 @@ refusal makes ACTION available again; an acceptance keeps it spent."
              (desktop-conversation-view--post-main
               view
               (lambda ()
-                (funcall apply value)
-                (desktop-conversation-view--render view))))
+                (when (eql epoch (desktop-projection-epoch projection))
+                  (funcall apply value)
+                  (desktop-conversation-view--render view)))))
          (error ()
            nil)))))
   nil)

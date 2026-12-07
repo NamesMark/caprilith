@@ -38,6 +38,7 @@
   approval-title
   approval-entry
   approval-options
+  plan-label
   jobs-list
   transcript-label
   job-input-buffer
@@ -724,6 +725,16 @@
                                  (getf job :role))))))))))
    nil))
 
+(-> desktop-operations-view--render-plan (desktop-operations-view) null)
+(defun desktop-operations-view--render-plan (view)
+  "Show the snapshot plan's objective and steps, or hide the section when there is none."
+  (let* ((plan  (desktop-subscription-plan (desktop-operations-view-subscription view)))
+         (label (desktop-operations-view-plan-label view)))
+    (setf (gtk:label-text label)
+          (if (getf plan :steps) (desktop-chat-plan-text plan) "")
+          (gtk:widget-visible-p label) (not (null (getf plan :steps)))))
+  nil)
+
 (-> desktop-operations-view--render-transcript (desktop-operations-view) null)
 (defun desktop-operations-view--render-transcript (view)
   "Show VIEW's currently opened transcript page."
@@ -815,6 +826,7 @@
     (let ((state (desktop-projection-state
                   (desktop-operations-view-projection view))))
       (desktop-operations-view--render-approval view state)
+      (desktop-operations-view--render-plan view)
       (desktop-operations-view--render-jobs view state)
       (desktop-operations-view--render-settings view state)
       (desktop-operations-view--render-transcript view))
@@ -1226,6 +1238,7 @@ arrives, sends nothing."
          (approval-title        (gtk:make-label :str ""))
          (approval-entry        (gtk:make-label :str ""))
          (approval-options      (gtk:make-list-box))
+         (plan-label            (gtk:make-label :str ""))
          (jobs-list             (gtk:make-list-box))
          (jobs-scroll           (gtk:make-scrolled-window))
          (transcript            (gtk:make-label :str ""))
@@ -1245,6 +1258,11 @@ arrives, sends nothing."
           (gtk:widget-name approval-title) "desktop-approval-title"
           (gtk:widget-name approval-entry) "desktop-approval-entry"
           (gtk:widget-name approval-options) "desktop-approval-options"
+          (gtk:widget-name plan-label) "desktop-plan-section"
+          (gtk:label-wrap-p plan-label) t
+          (gtk:label-selectable-p plan-label) t
+          (gtk:label-xalign plan-label) 0.0
+          (gtk:widget-visible-p plan-label) nil
           (gtk:widget-name jobs-list) "desktop-jobs-list"
           (gtk:widget-name transcript) "desktop-job-transcript"
           (gtk:widget-name job-input) "desktop-job-input"
@@ -1268,6 +1286,7 @@ arrives, sends nothing."
     (gtk:box-append approval approval-title)
     (gtk:box-append approval approval-entry)
     (gtk:box-append approval approval-options)
+    (gtk:box-append widget plan-label)
     (gtk:box-append widget jobs-scroll)
     (gtk:box-append widget transcript-scroll)
     (gtk:box-append widget job-input-scroll)
@@ -1287,6 +1306,7 @@ arrives, sends nothing."
                  :approval-title        approval-title
                  :approval-entry        approval-entry
                  :approval-options      approval-options
+                 :plan-label            plan-label
                  :jobs-list             jobs-list
                  :transcript-label      transcript
                  :job-input-buffer      job-input-buffer
