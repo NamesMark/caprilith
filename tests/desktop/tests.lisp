@@ -75,6 +75,9 @@
     test-desktop-chat-activity
     test-desktop-chat-unread-feedback
     test-desktop-chat-copy-message
+    test-desktop-chat-markdown-blocks
+    test-desktop-chat-render-message
+    test-desktop-chat-rich-streaming
     test-desktop-chat-focus-shortcut
     test-desktop-conversation-streaming-cleared
     test-desktop-composer-new-chat-button

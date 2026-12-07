@@ -143,7 +143,6 @@
   channel-list
   history-list
   history-scroll
-  streaming-label
   approval-slot
   composer
   composer-buffer
@@ -166,8 +165,7 @@
   (last-conversations :unset)
   (scroll-handler nil)
   (last-approval-id :unset)
-  (last-history :unset)
-  (last-streaming-text :unset))
+  (history-rows nil))
 
 (-> desktop-conversation-view-attachment (desktop-conversation-view) (option list))
 (defun desktop-conversation-view-attachment (view)
@@ -288,56 +286,6 @@
               (nreverse identifiers)))))
   nil)
 
-(-> desktop-conversation-view--message-label (t) string)
-(defun desktop-conversation-view--message-label (message)
-  "Return the display-safe history row text for MESSAGE."
-  (if (listp message)
-      (let* ((properties (if (evenp (length message)) message (rest message)))
-             (role       (getf properties :role))
-             (text       (or (getf properties :text)
-                             (getf properties :content)))
-             (images     (getf properties :images)))
-        (cond
-          ((and (stringp text) (plusp (length text)))
-           (let ((label (if role
-                            (format nil "~A: ~A" role text)
-                            text)))
-             (if images
-                 (format nil "~A [~D image~:P attached]" label (length images))
-                 label)))
-          (images
-           "Image attachment")
-          (t
-           "")))
-      (if (stringp message) message "")))
-
-(-> desktop-chat-message-text (t) string)
-(defun desktop-chat-message-text (message)
-  "Return a message's plain text, without role labels or attachment summaries."
-  (cond
-    ((stringp message)
-     message)
-    ((listp message)
-     (let* ((properties (if (evenp (length message)) message (rest message)))
-            (text       (or (getf properties :text) (getf properties :content))))
-       (if (stringp text) text "")))
-    (t
-     "")))
-
-(-> desktop-conversation-view--make-message-label (t) t)
-(defun desktop-conversation-view--make-message-label (message)
-  "Create a selectable, left-aligned message that wraps words and long tokens."
-  (let ((label
-          (gtk:make-label :str (desktop-conversation-view--message-label message))))
-    (setf (gtk:label-wrap-p label) t
-          (gtk:label-wrap-mode label) 2
-          (gtk:label-max-width-chars label) 88
-          (gtk:label-xalign label) 0.0
-          (gtk:label-selectable-p label) t
-          (gtk:widget-halign label) gtk:+align-fill+
-          (gtk:widget-hexpand-p label) t)
-    label))
-
 (-> desktop-chat--write-clipboard (t string) null)
 (defun desktop-chat--write-clipboard (widget text)
   "Copy TEXT through WIDGET's regular system clipboard."
@@ -381,7 +329,11 @@
 (defun desktop-chat-message-row (message)
   "Build a wrapping, selectable message with an explicit plain-text Copy action."
   (let ((row    (gtk:make-box :orientation gtk:+orientation-horizontal+ :spacing 8))
-        (label  (desktop-conversation-view--make-message-label message))
+        (label  (desktop-chat-render-message
+                 message
+                 :streaming-p (and (consp message)
+                                   (evenp (length message))
+                                   (getf message :streaming-p))))
         (button (gtk:make-button :label "Copy"))
         (text   (desktop-chat-message-text message)))
     (setf (gtk:widget-name row) "desktop-message-row"
@@ -549,28 +501,82 @@
       (setf (desktop-conversation-view-scroll-handler view) nil))
     (progn (remhash view *desktop-chat-unread*) nil)))
 
+(defstruct (desktop-chat-history-row
+            (:constructor desktop-chat-history-row-create (key entry row)))
+  "One entry's list-box row, kept while the entry's text and key stay put."
+  (key nil :read-only t)
+  entry
+  (row nil :read-only t))
+
+(-> desktop-conversation-view--entry-key (list) string)
+(defun desktop-conversation-view--entry-key (entry)
+  "Return the row key of ENTRY, which a streamed answer shares with its record."
+  (or (getf entry :view-id) (getf entry :id)))
+
+(-> desktop-conversation-view--reconcile-rows (desktop-conversation-view list) boolean)
+(defun desktop-conversation-view--reconcile-rows (view entries)
+  "Make VIEW's history rows match ENTRIES, rebuilding only new or changed rows.
+
+Return whether any row was added, replaced or removed."
+  (let* ((history  (desktop-conversation-view-history-list view))
+         (previous (desktop-conversation-view-history-rows view))
+         (keys     (mapcar #'desktop-conversation-view--entry-key entries))
+         (kept     (remove-if-not
+                    (lambda (record)
+                      (member (desktop-chat-history-row-key record) keys
+                              :test #'equal))
+                    previous))
+         (changed-p (/= (length previous) (length kept)))
+         (current  nil))
+    (unless (equal (mapcar #'desktop-chat-history-row-key kept)
+                   (remove-if-not
+                    (lambda (key)
+                      (find key kept :key #'desktop-chat-history-row-key
+                                     :test #'equal))
+                    keys))
+      (gtk:list-box-remove-all history)
+      (setf kept      nil
+            previous  nil
+            changed-p t))
+    (dolist (record previous)
+      (unless (member record kept)
+        (gtk:list-box-remove history (desktop-chat-history-row-row record))))
+    (loop for entry in entries
+          for key in keys
+          for index from 0
+          for record = (find key kept :key #'desktop-chat-history-row-key
+                                      :test #'equal)
+          do (cond
+               ((null record)
+                (gtk:list-box-insert history (desktop-chat-message-row entry) index)
+                (setf changed-p t)
+                (push (desktop-chat-history-row-create
+                       key entry (gtk:list-box-get-row-at-index history index))
+                      current))
+               ((equal entry (desktop-chat-history-row-entry record))
+                (push record current))
+               (t
+                (setf (gtk:list-box-row-child (desktop-chat-history-row-row record))
+                      (desktop-chat-message-row entry)
+                      (desktop-chat-history-row-entry record) entry
+                      changed-p t)
+                (push record current))))
+    (setf (desktop-conversation-view-history-rows view) (nreverse current))
+    changed-p))
+
 (-> desktop-conversation-view--render-messages
     (desktop-conversation-view list &key (:scroll-p boolean)) null)
 (defun desktop-conversation-view--render-messages (view state &key (scroll-p t))
-  "Build changed rows before replacing history and track unread updates."
-  (block desktop-conversation-view--render-messages
-    (let ((signature (remove-if-not
-                      (lambda (entry)
-                        (and (eq (getf entry :kind) :message)
-                             (not (getf entry :streaming-p))))
-                      (getf state :entries))))
-      (unless (equal signature (desktop-conversation-view-last-history view))
-        (let ((history (desktop-conversation-view-history-list view))
-              (labels  (mapcar #'desktop-chat-message-row signature)))
-          (gtk:list-box-remove-all history)
-          (dolist (label labels) (gtk:list-box-append history label))
-          (setf (desktop-conversation-view-last-history view) signature)
-          (unless (desktop-chat-following-p view)
-            (setf (gethash view *desktop-chat-unread*) t))
-          (desktop-conversation-view--scroll-history-to-end view :force
-                                                            scroll-p)
-          (desktop-chat-feedback-update view))))
-    nil))
+  "Reconcile message rows and track unread updates."
+  (when (desktop-conversation-view--reconcile-rows
+         view
+         (remove-if-not (lambda (entry) (eq (getf entry :kind) :message))
+                        (getf state :entries)))
+    (unless (desktop-chat-following-p view)
+      (setf (gethash view *desktop-chat-unread*) t))
+    (desktop-conversation-view--scroll-history-to-end view :force scroll-p)
+    (desktop-chat-feedback-update view))
+  nil)
 
 (-> desktop-chat-activity (list) keyword)
 (defun desktop-chat-activity (state)
@@ -704,17 +710,6 @@ reachable while jobs and settings remain on the activity page."
         (desktop-conversation-view--render-channels view state)
         (desktop-conversation-view--render-messages
          view state :scroll-p at-end-p)
-        (let ((text (or (getf state :streaming-text) "")))
-          (unless (equal text (desktop-conversation-view-last-streaming-text view))
-            (setf (desktop-conversation-view-last-streaming-text view) text)
-            (setf (gtk:label-text
-                   (desktop-conversation-view-streaming-label view))
-                  text
-                  (gtk:widget-visible-p
-                   (desktop-conversation-view-streaming-label view))
-                  (plusp (length text)))
-            (desktop-conversation-view--scroll-history-to-end
-             view :force at-end-p)))
         (let ((avatar (desktop-conversation-view-avatar view)))
           (when avatar
             (desktop-avatar-set-state avatar (getf state :avatar))))
@@ -1010,8 +1005,8 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
         (desktop-conversation-view-last-conversations view) :unset
         (desktop-conversation-view-last-approval-id view) :unset
         (desktop-conversation-view-scroll-handler view) nil
-        (desktop-conversation-view-last-history view) :unset
-        (desktop-conversation-view-last-streaming-text view) :unset)
+        (desktop-conversation-view-history-rows view) nil)
+  (gtk:list-box-remove-all (desktop-conversation-view-history-list view))
   (let ((operations (desktop-conversation-view-operations-view view)))
     (when operations
       (desktop-operations-view-rebind operations subscription)))
@@ -1145,7 +1140,6 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
          (history-content  (gtk:make-box :orientation gtk:+orientation-vertical+
                                          :spacing     0))
          (history-scroll   (gtk:make-scrolled-window))
-         (streaming        (gtk:make-label :str ""))
          (approval-slot    (gtk:make-box :orientation gtk:+orientation-vertical+
                                          :spacing     4))
          (composer         (gtk:make-text-view))
@@ -1171,7 +1165,6 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
           (gtk:widget-name channel-list) "desktop-channel-list"
           (gtk:widget-name history-list) "desktop-history-list"
           (gtk:widget-name history-scroll) "desktop-history-scroll"
-          (gtk:widget-name streaming) "desktop-streaming-text"
           (gtk:widget-name approval-slot) "desktop-approval-slot"
           (gtk:widget-name composer) "desktop-composer"
           (gtk:widget-name composer-scroll) "desktop-composer-scroll"
@@ -1204,13 +1197,11 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
           (gtk:widget-hexpand-p history-scroll) t
           (gtk:widget-hexpand-p composer-scroll) t
           (gtk:widget-size-request composer-scroll) '(-1 70)
-          (gtk:label-wrap-p streaming) t
           (gtk:label-ellipsize status)
           gtk:+inscription-overflow-ellipsize-end+
           (gtk:label-max-width-chars status) 28
           (gtk:widget-hexpand-p status) t
           (gtk:widget-halign status) gtk:+align-end+
-          (gtk:widget-hexpand-p streaming) t
           (gtk:list-box-activate-on-single-click-p channel-list) t
           (gtk:scrolled-window-child channel-panel) channel-list
           (gtk:scrolled-window-child history-scroll) history-content
@@ -1225,7 +1216,6 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
     (gtk:box-append navigation status)
     (gtk:box-append navigation steer-toggle)
     (gtk:box-append history-content history-list)
-    (gtk:box-append history-content streaming)
     (gtk:box-append history-content approval-slot)
     (gtk:box-append main history-scroll)
     (gtk:box-append attachment-box attachment-image)
@@ -1254,7 +1244,6 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
                  :channel-list             channel-list
                  :history-list             history-list
                  :history-scroll           history-scroll
-                 :streaming-label          streaming
                  :approval-slot            approval-slot
                  :composer                 composer
                  :composer-buffer          composer-buffer

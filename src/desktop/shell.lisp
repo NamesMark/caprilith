@@ -379,11 +379,6 @@
         (setf (gtk:scrolled-window-policy scroll)
               (list gtk:+policy-type-never+
                     gtk:+policy-type-automatic+)))
-      (let ((streaming (desktop-conversation-view-streaming-label view)))
-        (setf (gtk:label-wrap-p streaming) t
-              (gtk:label-wrap-mode streaming) 2
-              (gtk:label-xalign streaming) 0.0
-              (gtk:widget-hexpand-p streaming) t))
       (unless (desktop-widget-find-by-name widget "desktop-latest-button")
         (let ((latest (gtk:make-button :label "Latest")))
           (setf (gtk:widget-name latest) "desktop-latest-button"

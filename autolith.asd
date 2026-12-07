@@ -694,6 +694,7 @@
                             (:file "src/desktop/portal")
                             (:file "src/desktop/capture")
                             (:file "src/desktop/connection")
+                            (:file "src/desktop/chat-renderer")
                             (:file "src/desktop/conversation-view")
                             (:file "src/desktop/mutation-view")
                             (:file "src/desktop/operations-view")

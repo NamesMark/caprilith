@@ -169,6 +169,31 @@
   (let ((row (desktop-conversation-tests--history-message-row history index)))
     (and row (gtk:widget-first-child row))))
 
+(-> desktop-conversation-tests--descendants (t) list)
+(defun desktop-conversation-tests--descendants (widget)
+  "Return WIDGET and every widget below it, depth first."
+  (cons widget
+        (loop for child = (gtk:widget-first-child widget)
+                then (gtk:widget-next-sibling child)
+              while child
+              append (desktop-conversation-tests--descendants child))))
+
+(-> desktop-conversation-tests--labels (t string) list)
+(defun desktop-conversation-tests--labels (widget name)
+  "Return every label named NAME below WIDGET."
+  (loop for candidate in (desktop-conversation-tests--descendants widget)
+        when (equal name (gtk:widget-name candidate))
+          collect (desktop-widget-as candidate "Label")))
+
+(-> desktop-conversation-tests--label-text (t) (option string))
+(defun desktop-conversation-tests--label-text (widget)
+  "Return the displayed text of WIDGET's first plain or paragraph label."
+  (let ((label (or (first (desktop-conversation-tests--labels
+                           widget "desktop-chat-plain"))
+                   (first (desktop-conversation-tests--labels
+                           widget "desktop-chat-paragraph")))))
+    (and label (gtk:label-text label))))
+
 (-> test-desktop-chat-follow-manual-scroll () null)
 (defun test-desktop-chat-follow-manual-scroll ()
   "Geometry changes follow at the end; scrolling up pauses; forcing resumes."
@@ -1015,12 +1040,12 @@
           "streaming does not rebuild history rows")
          (desktop-conversation-tests--check
           (equal "stream"
-                 (gtk:label-label
-                  (desktop-conversation-view-streaming-label view)))
-          "streaming updates its own label")
+                 (desktop-conversation-tests--label-text
+                  (desktop-conversation-tests--history-label history 1)))
+          "streaming updates its own row")
          (desktop-conversation-tests--check
-          (eql before (desktop-conversation-tests--history-row-count view))
-          "streaming keeps the rendered messages")
+          (eql (1+ before) (desktop-conversation-tests--history-row-count view))
+          "streaming adds one row beside the rendered messages")
          (desktop-conversation-tests--check
           (null (desktop-projection-apply
                  projection (list :text :delta "old" :sequence 1)))
@@ -1037,30 +1062,29 @@
                                   :role :assistant :content "world")
                             :sequence 2))
           "a new record applies")
-         (let* ((order      nil)
-                (make-row   (symbol-function 'desktop-chat-message-row))
-                (remove-all (symbol-function 'gtk:list-box-remove-all)))
+         (let ((rows    0)
+               (removed 0)
+               (make-row   (symbol-function 'desktop-chat-message-row))
+               (remove-all (symbol-function 'gtk:list-box-remove-all)))
            (test-call-with-function-replacements
             (list
              (list 'desktop-chat-message-row
                    (lambda (message)
-                     (push :row order)
+                     (incf rows)
                      (funcall make-row message)))
              (list 'gtk:list-box-remove-all
                    (lambda (list-box)
-                     (push :remove order)
+                     (incf removed)
                      (funcall remove-all list-box))))
             (lambda ()
               (desktop-conversation-view--render view)))
            (desktop-conversation-tests--check
-            (equal '(:row :row :remove) (reverse order))
-            "replacement rows are created before old rows are removed"))
-         (let ((first  (gtk:list-box-get-row-at-index history 0))
-               (second (gtk:list-box-get-row-at-index history 1)))
-           (desktop-conversation-tests--check
-            (and first second
-                 (not (desktop-conversation-tests--same-widget-p first second)))
-            "changed messages render two distinct rows"))
+            (and (eql 1 rows) (eql 0 removed))
+            "a durable answer rebuilds only the streaming row"))
+         (desktop-conversation-tests--check
+          (desktop-conversation-tests--same-widget-p
+           row (desktop-conversation-tests--history-message-row history 0))
+          "a durable answer keeps earlier rows")
          (desktop-conversation-tests--check
           (eql 2 (desktop-conversation-tests--history-row-count view))
           "both messages remain rendered")))))
@@ -1068,7 +1092,7 @@
 
 (-> test-desktop-conversation-streaming-cleared () null)
 (defun test-desktop-conversation-streaming-cleared ()
-  "A completed turn hides its streaming label after the durable answer arrives."
+  "A completed turn keeps one answer row after the durable answer arrives."
   (let* ((subscription (desktop-conversation-tests--subscription))
          (answer
            (json-encode
@@ -1080,14 +1104,16 @@
      subscription
      (lambda (view)
        (let* ((projection (desktop-conversation-view-projection view))
-              (label      (desktop-conversation-view-streaming-label view)))
+              (history    (desktop-conversation-view-history-list view)))
          (desktop-conversation-tests--check
           (desktop-projection-apply
            projection (list :text :delta "The answer" :sequence 1))
           "assistant text streams")
          (desktop-conversation-view--render view)
          (desktop-conversation-tests--check
-          (equal "The answer" (gtk:label-label label))
+          (equal "The answer"
+                 (desktop-conversation-tests--label-text
+                  (desktop-conversation-tests--history-label history 0)))
           "the streamed answer is visible during the turn")
          (desktop-conversation-tests--check
           (desktop-projection-apply
@@ -1103,11 +1129,10 @@
           "the turn finishes")
          (desktop-conversation-view--render view)
          (desktop-conversation-tests--check
-          (equal "" (gtk:label-label label))
-          "the streaming label is cleared after completion")
-         (desktop-conversation-tests--check
-          (not (gtk:widget-visible-p label))
-          "the cleared streaming label is hidden")
+          (equal "The answer"
+                 (desktop-conversation-tests--label-text
+                  (desktop-conversation-tests--history-label history 0)))
+          "the completed answer keeps its text")
          (desktop-conversation-tests--check
           (eql 1 (desktop-conversation-tests--history-row-count view))
           "the answer appears exactly once in history")))))
@@ -1265,10 +1290,6 @@
                                            (gtk:widget-name
                                             (desktop-conversation-view-history-list view)))
                     "the history list is present")
-       (desktop-conversation-tests--check (equal "desktop-streaming-text"
-                                           (gtk:widget-name
-                                            (desktop-conversation-view-streaming-label view)))
-                    "the streaming text is present")
        (desktop-conversation-tests--check (equal "desktop-composer"
                                            (gtk:widget-name
                                             (desktop-conversation-view-composer view)))
@@ -1303,4 +1324,252 @@
           (and row
                (desktop-widget-find-by-name row "desktop-message-copy"))
           "every message row carries a Copy control")))))
+  nil)
+
+(-> test-desktop-chat-markdown-blocks () null)
+(defun test-desktop-chat-markdown-blocks ()
+  "The parser yields paragraphs, fenced code and bullets without touching text."
+  (test-assert
+   (equal '((:paragraph "one
+two") (:paragraph "three"))
+          (desktop-chat-markdown-blocks "one
+two
+
+three"))
+   "blank lines separate paragraphs and line breaks stay")
+  (test-assert
+   (equal '((:paragraph "intro") (:code "(foo)
+  (bar)") (:paragraph "after"))
+          (desktop-chat-markdown-blocks "intro
+```lisp
+(foo)
+  (bar)
+```
+after"))
+   "a fence yields one code block with its own indentation")
+  (test-assert
+   (equal '((:paragraph "a") (:code "partial
+code"))
+          (desktop-chat-markdown-blocks "a
+```
+partial
+code"))
+   "an unterminated fence keeps streaming code as code")
+  (test-assert
+   (equal '((:bullets ("a" "b")) (:paragraph "plain"))
+          (desktop-chat-markdown-blocks "- a
+* b
+plain"))
+   "consecutive bullets form one list")
+  (test-assert
+   (equal '((:paragraph "<b>x</b> & <span foreground=\"red\">y"))
+          (desktop-chat-markdown-blocks "<b>x</b> & <span foreground=\"red\">y"))
+   "markup-like text stays a literal paragraph")
+  (test-assert (null (desktop-chat-markdown-blocks ""))
+               "empty text has no blocks")
+  (let ((long (make-string (1+ +desktop-chat-rich-limit+) :initial-element #\a)))
+    (test-assert
+     (equal (list (list :paragraph long)) (desktop-chat-markdown-blocks long))
+     "oversized text is one plain paragraph"))
+  nil)
+
+(-> test-desktop-chat-render-message () null)
+(defun test-desktop-chat-render-message ()
+  "Assistant text renders escaped annotations while Copy keeps the source."
+  (let* ((source "Hello **bold** and `code` <b>raw</b> &amp; **open
+
+- one
+- two
+
+```
+<tt>x</tt>
+```")
+         (message (list :role :assistant :text source))
+         (writes  nil))
+    (desktop-conversation-tests--with-view
+     (desktop-conversation-tests--subscription)
+     (lambda (view)
+       (declare (ignore view))
+       (let* ((widget     (desktop-chat-render-message message))
+              (paragraphs (desktop-conversation-tests--labels
+                           widget "desktop-chat-paragraph"))
+              (code       (first (desktop-conversation-tests--labels
+                                  widget "desktop-chat-code")))
+              (bullets    (desktop-conversation-tests--labels
+                           widget "desktop-chat-bullet-text"))
+              (row        (desktop-chat-message-row message))
+              (copy       (desktop-widget-find-by-name
+                           row "desktop-message-copy")))
+         (desktop-conversation-tests--check
+          (equal "Hello bold and code <b>raw</b> &amp; **open"
+                 (gtk:label-text (first paragraphs)))
+          "inline annotations render and markup-like source shows literally")
+         (desktop-conversation-tests--check
+          (search "<b>bold</b>" (gtk:label-label (first paragraphs)))
+          "bold text is annotated")
+         (desktop-conversation-tests--check
+          (search "<tt>code</tt>" (gtk:label-label (first paragraphs)))
+          "inline code is annotated")
+         (desktop-conversation-tests--check
+          (search "&lt;b&gt;raw&lt;/b&gt; &amp;amp;"
+                  (gtk:label-label (first paragraphs)))
+          "source markup is escaped before display")
+         (desktop-conversation-tests--check
+          (equal '("one" "two")
+                 (mapcar #'gtk:label-text bullets))
+          "bullets render one label per item")
+         (desktop-conversation-tests--check
+          (and code
+               (equal "<tt>x</tt>" (gtk:label-text code))
+               (not (gtk:label-use-markup-p code))
+               (not (gtk:label-wrap-p code)))
+          "code stays literal and unwrapped")
+         (desktop-conversation-tests--check
+          (and code
+               (member "monospace" (gtk:widget-css-classes code)
+                       :test #'equal)
+               (find "desktop-chat-code-scroll"
+                     (desktop-conversation-tests--descendants widget)
+                     :key #'gtk:widget-name :test #'equal))
+          "code uses the monospace style inside a scroller")
+         (desktop-conversation-tests--check
+          (equal "desktop-chat-streaming"
+                 (gtk:widget-name
+                  (desktop-chat-render-message message :streaming-p t)))
+          "a streaming message names its active surface")
+         (desktop-conversation-tests--check
+          (equal "USER: **x**"
+                 (gtk:label-text
+                  (first (desktop-conversation-tests--labels
+                          (desktop-chat-render-message
+                           '(:role :user :text "**x**"))
+                          "desktop-chat-plain"))))
+          "user text stays plain")
+         (test-call-with-function-replacements
+          (list (list 'desktop-chat--write-clipboard
+                      (lambda (widget text)
+                        (declare (ignore widget))
+                        (push text writes)
+                        nil))
+                (list 'gtk:timeout-add (lambda (milliseconds function)
+                                         (declare (ignore milliseconds function))
+                                         0)))
+          (lambda () (desktop-conversation-tests--click copy)))
+         (desktop-conversation-tests--check
+          (equal (list source) writes)
+          "Copy returns the original source text unchanged")))))
+  nil)
+
+(-> test-desktop-chat-rich-streaming () null)
+(defun test-desktop-chat-rich-streaming ()
+  "Streaming updates one keyed row while paused scroll, unread and draft survive."
+  (let ((subscription
+          (desktop-conversation-tests--subscription
+           :snapshot '(:entries ((:sequence 1 :kind :message :id "record:1"
+                                  :role :user :text "question")
+                                 (:sequence 2 :kind :message :id "record:2"
+                                  :role :assistant :text "earlier"))))))
+    (desktop-conversation-tests--with-view
+     subscription
+     (lambda (view)
+       (let* ((projection (desktop-conversation-view-projection view))
+              (history    (desktop-conversation-view-history-list view))
+              (adjustment (desktop-conversation-tests--adjustment view))
+              (buffer     (desktop-conversation-view-composer-buffer view))
+              (button     (desktop-conversation-tests--install-latest-button view))
+              (first-row  (gtk:list-box-get-row-at-index history 0))
+              (second-row (gtk:list-box-get-row-at-index history 1)))
+         (setf (gtk:adjustment-page-size adjustment) 100.0d0
+               (gtk:adjustment-upper adjustment) 400.0d0
+               (gtk:text-buffer-text buffer) "unsent draft")
+         (desktop-chat-follow-install view)
+         (desktop-conversation-view--scroll-history-to-end view :force t)
+         (setf (gtk:adjustment-value adjustment) 40.0d0)
+         (desktop-projection-apply
+          projection (list :text :delta "Hello **wor" :sequence 3))
+         (desktop-conversation-view--render view)
+         (let ((stream-row (gtk:list-box-get-row-at-index history 2)))
+           (desktop-conversation-tests--check
+            (eql 3 (desktop-conversation-tests--history-row-count view))
+            "the stream adds one history row")
+           (desktop-conversation-tests--check
+            (desktop-widget-find-by-name stream-row "desktop-chat-streaming")
+            "the stream row carries the active streaming surface")
+           (desktop-conversation-tests--check
+            (equal "Hello **wor"
+                   (desktop-conversation-tests--label-text stream-row))
+            "an unfinished annotation stays literal")
+           (desktop-projection-apply
+            projection (list :text :delta "ld** done
+```
+unfinished" :sequence 4))
+           (desktop-conversation-view--render view)
+           (desktop-conversation-tests--check
+            (and (desktop-conversation-tests--same-widget-p
+                  first-row (gtk:list-box-get-row-at-index history 0))
+                 (desktop-conversation-tests--same-widget-p
+                  second-row (gtk:list-box-get-row-at-index history 1))
+                 (desktop-conversation-tests--same-widget-p
+                  stream-row (gtk:list-box-get-row-at-index history 2)))
+            "earlier rows and the stream row keep their identity")
+           (desktop-conversation-tests--check
+            (equal "unfinished"
+                   (gtk:label-text
+                    (first (desktop-conversation-tests--labels
+                            stream-row "desktop-chat-code"))))
+            "an unterminated fence streams as code")
+           (desktop-conversation-tests--check
+            (desktop-widget-find-by-name first-row "desktop-chat-plain")
+            "other rows are not rebuilt by the stream")
+           (desktop-conversation-tests--check
+            (= 40.0d0 (gtk:adjustment-value adjustment))
+            "the paused viewport does not move")
+           (desktop-conversation-tests--check
+            (not (desktop-chat-following-p view))
+            "streaming keeps following paused")
+           (desktop-conversation-tests--check
+            (equal "New messages" (desktop-conversation-tests--button-label button))
+            "streaming while paused shows unread feedback")
+           (desktop-conversation-tests--check
+            (equal "unsent draft" (gtk:text-buffer-text buffer))
+            "streaming leaves the draft alone")
+           (desktop-projection-apply
+            projection
+            (list :record :record
+                  (list :message :seq 5 :time 105 :role :assistant
+                        :content "Hello **world** done")
+                  :sequence 5))
+           (desktop-conversation-view--render view)
+           (desktop-conversation-tests--check
+            (and (eql 3 (desktop-conversation-tests--history-row-count view))
+                 (desktop-conversation-tests--same-widget-p
+                  stream-row (gtk:list-box-get-row-at-index history 2)))
+            "the durable answer reuses the stream row")
+           (desktop-conversation-tests--check
+            (null (desktop-widget-find-by-name stream-row "desktop-chat-streaming"))
+            "the durable answer ends the streaming surface")
+           (desktop-conversation-tests--check
+            (equal "Hello world done"
+                   (desktop-conversation-tests--label-text stream-row))
+            "the durable answer renders its final text")
+           (desktop-conversation-tests--check
+            (equal "unsent draft" (gtk:text-buffer-text buffer))
+            "the durable answer leaves the draft alone")
+           (desktop-projection-reset
+            projection
+            (list :sequence 6
+                  :entries '((:sequence 1 :kind :message :id "record:2"
+                              :role :assistant :text "earlier")
+                             (:sequence 2 :kind :message :id "record:1"
+                              :role :user :text "question"))))
+           (desktop-conversation-view--render view)
+           (desktop-conversation-tests--check
+            (and (eql 2 (desktop-conversation-tests--history-row-count view))
+                 (equal "earlier"
+                        (desktop-conversation-tests--label-text
+                         (gtk:list-box-get-row-at-index history 0)))
+                 (equal "USER: question"
+                        (desktop-conversation-tests--label-text
+                         (gtk:list-box-get-row-at-index history 1))))
+            "reordered entries rebuild the rows in the new order"))))))
   nil)
