@@ -18,6 +18,7 @@
     test-desktop-projection-reset-retains-client-snapshot
     test-desktop-projection-tracks-avatar
     test-desktop-projection-projects-display-records
+    test-desktop-projection-semantic-entries
     test-desktop-projection-clears-completed-stream
     test-desktop-portal-capture
     test-desktop-portal-cancelled

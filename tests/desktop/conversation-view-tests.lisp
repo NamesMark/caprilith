@@ -174,8 +174,8 @@
   "Geometry changes follow at the end; scrolling up pauses; forcing resumes."
   (let ((subscription
           (desktop-conversation-tests--subscription
-           :snapshot '(:messages ((:role :user :text "one")
-                                  (:role :assistant :text "two"))))))
+           :snapshot '(:entries ((:sequence 1 :kind :message :id "record:1" :role :user :text "one")
+                                  (:sequence 2 :kind :message :id "record:2" :role :assistant :text "two"))))))
     (desktop-conversation-tests--with-view
      subscription
      (lambda (view)
@@ -294,7 +294,7 @@
   "Paused renders mark unread and Latest clears it without stealing the viewport."
   (let ((subscription
           (desktop-conversation-tests--subscription
-           :snapshot '(:messages ((:role :user :text "one"))))))
+           :snapshot '(:entries ((:sequence 1 :kind :message :id "record:1" :role :user :text "one"))))))
     (desktop-conversation-tests--with-view
      subscription
      (lambda (view)
@@ -320,8 +320,8 @@
          (desktop-projection-reset
           projection
           (list :sequence 2
-                :messages '((:role :user :text "one")
-                            (:role :assistant :text "two"))))
+                :entries '((:sequence 1 :kind :message :id "record:1" :role :user :text "one")
+                            (:sequence 2 :kind :message :id "record:2" :role :assistant :text "two"))))
          (desktop-conversation-view--render view)
          (desktop-conversation-tests--check
           (= 0.0d0 (gtk:adjustment-value adjustment))
@@ -339,9 +339,9 @@
          (desktop-projection-reset
           projection
           (list :sequence 3
-                :messages '((:role :user :text "one")
-                            (:role :assistant :text "two")
-                            (:role :user :text "paused"))))
+                :entries '((:sequence 1 :kind :message :id "record:1" :role :user :text "one")
+                            (:sequence 2 :kind :message :id "record:2" :role :assistant :text "two")
+                            (:sequence 3 :kind :message :id "record:3" :role :user :text "paused"))))
          (desktop-conversation-view--render view)
          (desktop-conversation-tests--check
           (= 120.0d0 (gtk:adjustment-value adjustment))
@@ -363,9 +363,9 @@
          (desktop-projection-reset
           projection
           (list :sequence 4
-                :messages '((:role :user :text "one")
-                            (:role :assistant :text "two")
-                            (:role :assistant :text "three"))))
+                :entries '((:sequence 1 :kind :message :id "record:1" :role :user :text "one")
+                            (:sequence 2 :kind :message :id "record:2" :role :assistant :text "two")
+                            (:sequence 3 :kind :message :id "record:3" :role :assistant :text "three"))))
          (desktop-conversation-view--render view)
          (desktop-conversation-tests--check
           (null (gethash view *desktop-chat-unread*))
@@ -956,7 +956,7 @@
 (defun test-desktop-conversation-render-cache ()
   "Streaming and unchanged events keep history rows; records rebuild them."
   (let ((subscription (desktop-conversation-tests--subscription
-                       :snapshot '(:messages ((:role :user :text "hello"))))))
+                       :snapshot '(:entries ((:sequence 1 :kind :message :id "record:1" :role :user :text "hello"))))))
     (desktop-conversation-tests--with-view
      subscription
      (lambda (view)
@@ -1249,7 +1249,7 @@
   "The view provides named channel, history, streaming, and composer widgets."
   (let ((subscription
           (desktop-conversation-tests--subscription
-           :snapshot '(:messages ((:role :user :text "hello"))))))
+           :snapshot '(:entries ((:sequence 1 :kind :message :id "record:1" :role :user :text "hello"))))))
     (desktop-conversation-tests--with-view
      subscription
      (lambda (view)

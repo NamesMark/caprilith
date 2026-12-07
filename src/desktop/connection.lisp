@@ -130,7 +130,7 @@
           :conversation-id    conversation
           :conversation-title (or (getf (rest state) :conversation-title)
                                   (getf client-state :title))
-          :messages           (getf history :entries)
+          :entries            (getf history :entries)
           :pending-approval   approval
           :jobs               jobs
           :settings           settings

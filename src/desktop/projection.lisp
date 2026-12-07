@@ -12,6 +12,32 @@
    nil
    :type list))
 
+(-> desktop-projection--upsert-entry (list t) list)
+(defun desktop-projection--upsert-entry (state entry)
+  "Return STATE with ENTRY placed by :id in :sequence order.
+
+A later entry with a known :id replaces its fields but keeps the first :sequence,
+so correlated activity updates in place. An entry that is not newer is ignored."
+  (let ((id       (and (consp entry) (getf entry :id)))
+        (sequence (and (consp entry) (getf entry :sequence))))
+    (unless (and (stringp id) (integerp sequence))
+      (return-from desktop-projection--upsert-entry state))
+    (let* ((next     (copy-list state))
+           (entries  (getf state :entries))
+           (existing (find id entries :key (lambda (item) (getf item :id))
+                                      :test #'equal)))
+      (cond
+        ((null existing)
+         (let ((tail (member-if (lambda (item) (> (getf item :sequence) sequence))
+                                entries)))
+           (setf (getf next :entries)
+                 (append (ldiff entries tail) (list entry) tail))))
+        ((> sequence (getf existing :sequence))
+         (let ((merged (copy-list entry)))
+           (setf (getf merged :sequence) (getf existing :sequence))
+           (setf (getf next :entries) (substitute merged existing entries)))))
+      next)))
+
 (-> desktop-projection--initial-state (list boolean) list)
 (defun desktop-projection--initial-state (snapshot disconnected-p)
   "Return the state a fresh SNAPSHOT describes."
@@ -27,27 +53,29 @@
              ((getf snapshot :avatar))
              (t
               :idle))))
-    (list :sequence               (getf snapshot :sequence)
-          :record-sequence        (getf snapshot :record-sequence)
-          :channel-id             (getf snapshot :channel-id)
-          :conversation-id        (getf snapshot :conversation-id)
-          :conversation-title     (getf snapshot :conversation-title)
-          :messages               (remove-if-not #'desktop-projection--message-p
-                                         (copy-tree (getf snapshot :messages)))
-          :streaming-text         ""
-          :turn-active-p          nil
-          :pending-approval       (copy-tree pending)
-          :jobs                   (copy-tree (getf snapshot :jobs))
-          :settings               (copy-tree (getf snapshot :settings))
-          :models                 (copy-tree (getf snapshot :models))
-          :channel-state          (copy-tree (getf snapshot :channel-state))
-          :client-state           (copy-tree (getf snapshot :client-state))
-          :conversations          (copy-tree (getf snapshot :conversations))
-          :connection-state       connection-state
-          :status                 nil
-          :avatar                 avatar
-          :approval-return-avatar nil
-          :submission-ids         nil)))
+    (reduce #'desktop-projection--upsert-entry
+            (copy-tree (getf snapshot :entries))
+            :initial-value
+            (list :sequence               (getf snapshot :sequence)
+                  :record-sequence        (getf snapshot :record-sequence)
+                  :channel-id             (getf snapshot :channel-id)
+                  :conversation-id        (getf snapshot :conversation-id)
+                  :conversation-title     (getf snapshot :conversation-title)
+                  :entries                nil
+                  :streaming-text         ""
+                  :turn-active-p          nil
+                  :pending-approval       (copy-tree pending)
+                  :jobs                   (copy-tree (getf snapshot :jobs))
+                  :settings               (copy-tree (getf snapshot :settings))
+                  :models                 (copy-tree (getf snapshot :models))
+                  :channel-state          (copy-tree (getf snapshot :channel-state))
+                  :client-state           (copy-tree (getf snapshot :client-state))
+                  :conversations          (copy-tree (getf snapshot :conversations))
+                  :connection-state       connection-state
+                  :status                 nil
+                  :avatar                 avatar
+                  :approval-return-avatar nil
+                  :submission-ids         nil))))
 
 (-> desktop-projection-create () desktop-projection)
 (defun desktop-projection-create ()
@@ -60,7 +88,7 @@
   "Atomically replace PROJECTION's state with SNAPSHOT.
 
 SNAPSHOT is a plist carrying :sequence, :record-sequence, the channel and
-conversation metadata, :messages, :pending-approval, :jobs, :settings,
+conversation metadata, :entries, :pending-approval, :jobs, :settings,
 :models, :channel-state, :client-state, :conversations and :connection-state."
   (let ((state (desktop-projection--initial-state
                 (if (listp snapshot) snapshot nil) nil)))
@@ -72,7 +100,7 @@ conversation metadata, :messages, :pending-approval, :jobs, :settings,
 (defun desktop-projection-state (projection)
   "Return a private copy of PROJECTION's current state.
 
-The state carries the sequence cursor, metadata, :messages, :streaming-text,
+The state carries the sequence cursor, metadata, :entries, :streaming-text,
 :turn-active-p, :pending-approval, :jobs, :settings, :models, :channel-state,
 :client-state, :conversations, :connection-state, :status, :avatar and
 :submission-ids."
@@ -153,10 +181,45 @@ The state carries the sequence cursor, metadata, :messages, :streaming-text,
            (setf (getf state :avatar) avatar))))))
   state)
 
-(-> desktop-projection--message-p (t) boolean)
-(defun desktop-projection--message-p (entry)
-  "Return whether ENTRY is a chat message, the only kind the legacy view renders."
-  (and (consp entry) (member (getf entry :kind) '(nil :message)) t))
+(-> desktop-projection--streaming-entry (list) (option list))
+(defun desktop-projection--streaming-entry (state)
+  "Return STATE's active streaming assistant row, if any."
+  (find-if (lambda (item) (getf item :streaming-p)) (getf state :entries)))
+
+(-> desktop-projection--show-stream (list integer) list)
+(defun desktop-projection--show-stream (state sequence)
+  "Return STATE with one active assistant row showing its streaming text.
+
+The row is named by the event SEQUENCE that began the stream."
+  (let* ((entries (getf state :entries))
+         (active  (desktop-projection--streaming-entry state))
+         (row     (list :sequence    (if active
+                                         (getf active :sequence)
+                                         (1+ (reduce #'max entries
+                                                     :key (lambda (item) (getf item :sequence))
+                                                     :initial-value 0)))
+                        :kind        :message
+                        :id          (if active
+                                         (getf active :id)
+                                         (format nil "stream:~D" sequence))
+                        :role        :assistant
+                        :text        (getf state :streaming-text)
+                        :streaming-p t)))
+    (if active
+        (let ((next (copy-list state)))
+          (setf (getf next :entries) (substitute row active entries))
+          next)
+        (desktop-projection--upsert-entry state row))))
+
+(-> desktop-projection--end-stream (list) list)
+(defun desktop-projection--end-stream (state)
+  "Return STATE with no active turn, streamed text or streaming row."
+  (let ((next (copy-list state)))
+    (setf (getf next :entries)
+          (remove-if (lambda (item) (getf item :streaming-p)) (getf state :entries))
+          (getf next :turn-active-p)  nil
+          (getf next :streaming-text) "")
+    next))
 
 (-> desktop-projection--apply-event (list keyword list integer) list)
 (defun desktop-projection--apply-event (state kind fields sequence)
@@ -167,20 +230,22 @@ The state carries the sequence cursor, metadata, :messages, :streaming-text,
       (:record
        (when-let ((entry (application-client-conversation-history--record
                           (getf fields :record))))
-         (when (desktop-projection--message-p entry)
-           (setf (getf next :messages)
-                 (append (getf next :messages) (list entry)))
-           (when (and (eq (getf entry :role) :assistant)
+         (let ((stream (desktop-projection--streaming-entry next)))
+           (when (and (eq (getf entry :kind) :message)
+                      (eq (getf entry :role) :assistant)
                       (getf next :turn-active-p))
-             (setf (getf next :turn-active-p) nil
-                   (getf next :streaming-text) "")))))
+             (setf next (desktop-projection--end-stream next))
+             (when stream
+               (setf entry (append entry (list :view-id (getf stream :id)))))))
+         (setf next (desktop-projection--upsert-entry next entry))))
       (:text
        (let ((delta (getf fields :delta)))
          (setf (getf next :streaming-text)
                (if (getf next :turn-active-p)
                    (concatenate 'string (getf next :streaming-text) delta)
                    delta))
-         (setf (getf next :turn-active-p) t)))
+         (setf (getf next :turn-active-p) t)
+         (setf next (desktop-projection--show-stream next sequence))))
       (:status
        (setf next (desktop-projection--apply-status next (getf fields :status))))
       (:approval
@@ -198,8 +263,7 @@ The state carries the sequence cursor, metadata, :messages, :streaming-text,
        (setf next (desktop-projection--apply-channel-state
                    next (getf fields :state))))
       (:work-finished
-       (setf (getf next :turn-active-p) nil
-             (getf next :streaming-text) "")
+       (setf next (desktop-projection--end-stream next))
        (if (getf fields :idle-p)
            (progn
              (setf (getf next :status) :idle)
@@ -236,10 +300,9 @@ The state carries the sequence cursor, metadata, :messages, :streaming-text,
   (with-lock-held ((desktop-projection-lock projection))
     (let ((state (copy-list (desktop-projection-contents projection))))
       (setf (getf state :connection-state) :disconnected
-            (getf state :avatar)           :disconnected
-            (getf state :turn-active-p)    nil
-            (getf state :streaming-text)   "")
-      (setf (desktop-projection-contents projection) state)))
+            (getf state :avatar)           :disconnected)
+      (setf (desktop-projection-contents projection)
+            (desktop-projection--end-stream state))))
   nil)
 
 (-> desktop-projection-apply (desktop-projection t) boolean)

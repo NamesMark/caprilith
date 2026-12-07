@@ -10,6 +10,7 @@
       (:conversations application-client-conversations :server)
       (:conversation-history application-client-conversation-history :server)
       (:approval-snapshot application-client-approval-snapshot :server)
+      (:plan application-client-plan :server)
       (:jobs application-client-jobs :server)
       (:job application-client-job :server)
       (:job-transcript application-client-job-transcript :server)

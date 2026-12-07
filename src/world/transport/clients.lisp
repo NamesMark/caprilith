@@ -466,6 +466,8 @@ whatever would change the channel."
          (list :result (apply #'application-client-run application :conversation-history arguments)))
         (:approval-snapshot
          (list :result (application-client-run application :approval-snapshot)))
+        (:plan
+         (list :result (application-client-run application :plan)))
         (:jobs
          (list :result (apply #'application-client-run application :jobs arguments)))
         (:job

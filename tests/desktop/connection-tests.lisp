@@ -24,7 +24,7 @@
 (-> desktop-connection-tests--records () list)
 (defun desktop-connection-tests--records ()
   "Return the durable history records a fresh snapshot carries."
-  '((:sequence 1 :kind :message :role :user :text "snapshot")))
+  '((:sequence 1 :kind :message :id "record:1" :role :user :text "snapshot")))
 
 (-> desktop-connection-tests--approval () list)
 (defun desktop-connection-tests--approval ()
@@ -111,7 +111,7 @@
          (test-assert (eql 20 (getf state :sequence))
                       "the fresh snapshot cursor replaces the stale one")
          (test-assert (equal (desktop-connection-tests--records)
-                             (getf state :messages))
+                             (getf state :entries))
                       "reconnect refreshes history")
          (test-assert (equal (desktop-connection-tests--approval)
                              (getf state :pending-approval))
@@ -303,7 +303,7 @@ removes mutable self tools."
 (-> test-desktop-subscription-history-boundary () null)
 (defun test-desktop-subscription-history-boundary ()
   "The fresh history page ends at the greeting boundary so a concurrent record drains once."
-  (let* ((snapshot-record  '(:sequence 1 :kind :message :role :user :text "snapshot"))
+  (let* ((snapshot-record  '(:sequence 1 :kind :message :id "record:1" :role :user :text "snapshot"))
          (late-record      '(:message :seq 6 :role :assistant :content "late"))
          (projected-late   '(:sequence 6 :kind :message :id "record:6" :role :assistant :text "late"))
          (state            '(:world-terminal-status :state :idle
@@ -345,9 +345,9 @@ removes mutable self tools."
        (desktop-subscription-attach subscription)))
     (let ((state (desktop-projection-state projection)))
       (test-assert (equal (list snapshot-record projected-late)
-                          (getf state :messages))
+                          (getf state :entries))
                    "the snapshot precedes the concurrent record")
-      (test-assert (eql 1 (count projected-late (getf state :messages)
+      (test-assert (eql 1 (count projected-late (getf state :entries)
                                    :test #'equal))
                    "the concurrent record appears exactly once")))
   nil)
@@ -401,7 +401,8 @@ removes mutable self tools."
          (test-assert (eql 21 (getf state :sequence))
                       "the drained newer event advances the fresh cursor")
          (test-assert (equal (desktop-connection-tests--records)
-                             (getf state :messages))
+                             (remove-if (lambda (entry) (getf entry :streaming-p))
+                                        (getf state :entries)))
                       "history is reset from the fresh snapshot")
          (test-assert (equal (desktop-connection-tests--approval)
                              (getf state :pending-approval))
@@ -516,7 +517,7 @@ removes mutable self tools."
        (setf (channel-subscription-connection original)
              (desktop-connection-tests--connection nil))
        (desktop-projection-reset original-projection
-                                 (list :sequence 1 :messages '((:sequence 1 :kind :message :role :user :text "old"))))
+                                 (list :sequence 1 :entries '((:sequence 1 :kind :message :id "record:1" :role :user :text "old"))))
        (desktop-projection-reset replacement-projection (list :sequence 1))
        (let ((original-before (desktop-projection-state original-projection)))
          (test-call-with-function-replacements
@@ -548,7 +549,7 @@ removes mutable self tools."
               (test-assert (equal (desktop-connection-tests--records)
                                   (getf (desktop-projection-state
                                          replacement-projection)
-                                        :messages))
+                                        :entries))
                            "the fresh projection receives only its own snapshot")
               (channel-subscription-present-event
                replacement (list :text :delta "replacement" :sequence 6))
@@ -568,7 +569,7 @@ removes mutable self tools."
               (failed-connection (desktop-connection-tests--connection nil)))
          (setf (channel-subscription-connection failed-original) failed-connection)
          (desktop-projection-reset failed-projection
-                                   (list :sequence 1 :messages '((:sequence 1 :kind :message :role :user :text "old"))))
+                                   (list :sequence 1 :entries '((:sequence 1 :kind :message :id "record:1" :role :user :text "old"))))
          (let ((failed-before (desktop-projection-state failed-projection)))
            (test-call-with-function-replacements
             (list

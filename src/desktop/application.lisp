@@ -99,7 +99,7 @@ GTK thread. Without an observer the smoke run closes the window at once.")
         (desktop-application--smoke-failure
          "A fresh desktop projection must report a disconnected channel.")))
     (desktop-projection-reset projection
-                              (list :connection-state ':ready :messages nil))
+                              (list :connection-state ':ready :entries nil))
     (let ((state (desktop-projection-state projection)))
       (unless (eq (getf state :connection-state) ':ready)
         (desktop-application--smoke-failure

@@ -499,6 +499,32 @@
                       "a page stops at 200 entries and continues without skipping")))))
   nil)
 
+(-> test-application-client-plan () null)
+(defun test-application-client-plan ()
+  "Test the plan command returns the stored ordered steps and never reads the chat."
+  (client-protocol-tests--call
+   (lambda (application entry)
+     (let ((connection (world-terminal-client-connect entry :name "plan")))
+       (unwind-protect
+            (flet ((plan ()
+                     (getf (getf (world-terminal-client-call connection ':plan) :result)
+                           :value)))
+              (conversation-append-user-message
+               (application-conversation application) "1. chat step")
+              (test-assert (equal '(:objective "" :steps nil) (plan))
+                           "a workspace without a plan has no steps whatever the chat says")
+              (plan-update (application-configuration application)
+                           (list (list :text "Read" :status :done :id "read")
+                                 (list :text "Write" :status :doing))
+                           :explanation "Ship it")
+              (test-assert (equal '(:objective "Ship it"
+                                    :steps ((:id "read" :text "Read" :status :done)
+                                            (:id "step-2" :text "Write" :status :doing)))
+                                  (plan))
+                           "the stored plan arrives in order with stable step identifiers"))
+         (world-terminal-client-close connection)))))
+  nil)
+
 (-> test-client-approval-snapshot-fresh () null)
 (defun test-client-approval-snapshot-fresh ()
   "Test a fresh non-presenting client reads and settles the authoritative approval."

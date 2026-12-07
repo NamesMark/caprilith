@@ -808,6 +808,7 @@
   test-client-conversation-history-filtered-pages
   test-client-conversation-history-entirely-filtered
   test-application-client-semantic-activity
+  test-application-client-plan
   test-client-approval-snapshot-fresh
   test-client-operation-admission
   test-client-operation-catalog-authority

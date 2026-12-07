@@ -19,7 +19,7 @@
             (and (proper-list-p properties)
                  (or (equal text (getf properties :text))
                      (equal text (getf properties :content))))))
-        (getf state :messages)))
+        (getf state :entries)))
 
 (-> desktop-integration-tests--answer
     (configuration string &key (:approval string) (:value string)) null)
@@ -172,7 +172,7 @@
                       (mapcar #'desktop-conversation-view--message-label
 
                               (getf (desktop-projection-state projection)
-                                    :messages))))
+                                    :entries))))
                 (test-assert
                  (find-if (lambda (label)
                             (search "before the outage" label))

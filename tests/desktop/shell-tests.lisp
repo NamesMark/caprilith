@@ -395,7 +395,8 @@ windows immediately; a deferred test closes them from its own later callback."
   "An approval-only update forces the history to its end exactly once."
   (let* ((messages
            (loop for index from 1 to 12
-                 collect (list :role :user
+                 collect (list :sequence index :kind :message
+                               :id (format nil "record:~D" index) :role :user
                                :text (format nil "History row ~D with enough text to overflow."
                                              index))))
          (approval (list :id "approval-scroll" :kind :command
@@ -404,7 +405,7 @@ windows immediately; a deferred test closes them from its own later callback."
                                         (list :value "deny" :description "Deny"))))
          (subscription
            (desktop-shell-tests--subscription
-            :snapshot (list :connection-state :ready :messages messages))))
+            :snapshot (list :connection-state :ready :entries messages))))
     (desktop-shell-tests--with-narrow-shell
      subscription
      (lambda (window shell conversation operations avatar close)
@@ -421,7 +422,7 @@ windows immediately; a deferred test closes them from its own later callback."
          (desktop-projection-reset
           projection
           (list :sequence 2 :connection-state :ready
-                :messages messages :pending-approval approval))
+                :entries messages :pending-approval approval))
          (desktop-conversation-view--render conversation)
          (desktop-shell-tests--wait-until
           (lambda () (desktop-shell-tests--at-end-p conversation))
@@ -441,7 +442,7 @@ windows immediately; a deferred test closes them from its own later callback."
             (desktop-projection-reset
              projection
              (list :sequence 3 :connection-state :ready
-                   :messages messages :pending-approval approval
+                   :entries messages :pending-approval approval
                    :streaming-text "new deltas"))
             (desktop-conversation-view--render conversation)
             (gtk:timeout-add

@@ -18,7 +18,7 @@
     (let ((after-first (desktop-projection-state projection)))
       (test-assert (eql (getf after-first :sequence) 11)
                    "the applied record advances the sequence cursor")
-      (test-assert (equal (getf after-first :messages) (list projected))
+      (test-assert (equal (getf after-first :entries) (list projected))
                    "the applied record is the only ordered message")
       (test-assert
        (null (desktop-projection-apply projection
@@ -46,7 +46,7 @@
     (let ((state (desktop-projection-state projection)))
       (test-assert (equal (getf state :streaming-text) "Hello world")
                    "text deltas append in order")
-      (test-assert (null (getf state :messages))
+      (test-assert (null (remove-if (lambda (entry) (getf entry :streaming-p)) (getf state :entries)))
                    "text deltas create no separate messages")
       (test-assert (getf state :turn-active-p)
                    "text deltas keep the turn active")))
@@ -96,7 +96,7 @@
 (defun test-desktop-projection-rejects-malformed-event ()
   "Test that malformed and non-monotonic events preserve the projection."
   (let ((projection (desktop-projection-create)))
-    (desktop-projection-reset projection (list :sequence 10 :messages nil))
+    (desktop-projection-reset projection (list :sequence 10 :entries nil))
     (let ((before (desktop-projection-state projection)))
       (dolist (event (list "not an event"
                            '(:text :delta 42 :sequence 11)
@@ -175,18 +175,14 @@
                projection (list :record :record record :sequence sequence))
               (format nil "the real ~S record applies" (first record))))
     (let* ((state    (desktop-projection-state projection))
-           (messages (getf state :messages))
+           (entries  (getf state :entries))
+           (messages (remove-if-not (lambda (entry) (eq :message (getf entry :kind)))
+                                    entries))
            (labels   (mapcar #'desktop-conversation-view--message-label messages)))
       (test-assert (eql 3 (length messages))
-                   "only user and assistant messages enter chat history")
-      (desktop-projection-reset
-       projection
-       (list :sequence 0
-             :messages (list (list :sequence 6 :kind :tool :id "tool:call-1" :title "shell.run")
-                             (first messages))))
-      (test-assert (equal (list (first messages))
-                          (getf (desktop-projection-state projection) :messages))
-                   "a snapshot's activity entries stay out of the message list")
+                   "user and assistant messages enter chat history")
+      (test-assert (eql 2 (count :tool entries :key (lambda (entry) (getf entry :kind))))
+                   "tool activity stays in chronological order beside the messages")
       (test-assert
        (equal '(:sequence 1 :kind :message :id "record:1" :role :user
                 :text "Describe [Image #1]."
@@ -209,6 +205,99 @@
                   (search "wire-json" label)
                   (search "function_call" label)))
          (format nil "history never prints raw record payloads: ~S" label)))))
+  nil)
+
+(-> desktop-projection-tests--tool-call (integer) list)
+(defun desktop-projection-tests--tool-call (sequence)
+  "Return the provider record that requests the tool call named call-1."
+  (list :provider-item :seq sequence :time 100
+        :wire-json (json-encode
+                    (json-object "type" "function_call" "call_id" "call-1"
+                                 "namespace" "shell" "name" "run"
+                                 "arguments" "{\"command\":\"secret\"}"))))
+
+(-> test-desktop-projection-semantic-entries () null)
+(defun test-desktop-projection-semantic-entries ()
+  "Live activity, streaming and memory reconcile into one chronological entry list."
+  (let ((projection (desktop-projection-create))
+        (result     (list :tool-result :seq 5 :time 101 :call-id "call-1"
+                          :tool "shell.run" :status :ok :output "private")))
+    (flet ((entries ()
+             (getf (desktop-projection-state projection) :entries))
+           (apply-record (record sequence)
+             (desktop-projection-apply
+              projection (list :record :record record :sequence sequence))))
+      (desktop-projection-reset projection (list :sequence 0))
+      (test-assert (apply-record (desktop-projection-tests--tool-call 4) 1)
+                   "a live tool start applies")
+      (test-assert (equal '("requested") (mapcar (lambda (entry) (getf entry :summary))
+                                                 (entries)))
+                   "a tool start is one requested entry")
+      (desktop-projection-reset
+       projection
+       (list :sequence 1
+             :entries '((:sequence 1 :kind :message :id "record:1" :role :user :text "go")
+                        (:sequence 4 :kind :tool :id "tool:call-1" :title "shell.run"
+                         :summary "requested"))))
+      (test-assert (apply-record result 2) "a tool finish applies after a history reset")
+      (test-assert (equal '("record:1" "tool:call-1") (mapcar (lambda (entry) (getf entry :id))
+                                                              (entries)))
+                   "the finish updates the tool entry without duplicating it")
+      (test-assert (equal "completed" (getf (second (entries)) :summary))
+                   "the finish replaces the tool summary")
+      (test-assert (eql 4 (getf (second (entries)) :sequence))
+                   "the tool entry keeps its place")
+      (let ((before (entries)))
+        (test-assert (apply-record (desktop-projection-tests--tool-call 4) 3)
+                     "a replayed older record is still an ordered event")
+        (test-assert (equal before (entries))
+                     "an older entry sequence changes nothing"))
+      (desktop-projection-reset
+       projection
+       (list :sequence 9 :entries '((:sequence 8 :kind :message :id "record:8"
+                                     :role :user :text "fresh"))))
+      (test-assert (equal '("record:8") (mapcar (lambda (entry) (getf entry :id)) (entries)))
+                   "a reconnect snapshot atomically replaces every entry")
+      (let ((answer (list :provider-item :seq 10 :time 102
+                          :wire-json (json-encode
+                                      (json-object
+                                       "type" "message" "role" "assistant"
+                                       "content" (vector (json-object "type" "output_text"
+                                                                      "text" "Done")))))))
+        (desktop-projection-apply projection (list :text :delta "Do" :sequence 10))
+        (desktop-projection-apply projection (list :text :delta "ne" :sequence 11))
+        (let* ((active (remove-if-not (lambda (entry) (getf entry :streaming-p))
+                                      (entries)))
+               (id     (getf (first active) :id)))
+          (test-assert (and (eql 1 (length active)) (equal "Done" (getf (first active) :text)))
+                       "streaming keeps one active assistant row")
+          (test-assert (apply-record answer 12) "the finished answer applies")
+          (let ((finished (find "record:10" (entries) :key (lambda (entry) (getf entry :id))
+                                                      :test #'equal)))
+            (test-assert (and (equal id (getf finished :view-id))
+                              (not (getf finished :streaming-p)))
+                         "the finished record reuses the streaming row identity")
+            (test-assert (null (find id (entries) :key (lambda (entry) (getf entry :id))
+                                                  :test #'equal))
+                         "the streaming row is replaced, not duplicated"))))
+      (let ((recall (list :provider :seq 13 :time 103
+                          :metadata (list :knowledge
+                                          (list :facts 2 :changes 1
+                                                :ids (list "mem-a" "private memory body")
+                                                :body "private memory body")))))
+        (test-assert (apply-record recall 13) "a recall record applies")
+        (let ((memory (find :memory (entries) :key (lambda (entry) (getf entry :kind)))))
+          (test-assert (equal memory
+                              (application-client-conversation-history--record recall))
+                       "live memory matches the reconnect history entry")
+          (test-assert (equal "2 facts, 1 change" (getf memory :summary))
+                       "live memory carries the recall counts")
+          (test-assert (null (search "private" (prin1-to-string memory)))
+                       "live memory carries no body or unsafe identifier")))
+      (let ((count (length (entries))))
+        (apply-record (list :provider :seq 14 :time 104 :metadata (list :request-number 2)) 14)
+        (test-assert (eql count (length (entries)))
+                     "a provider record without recall adds no memory entry"))))
   nil)
 
 (-> test-desktop-projection-clears-completed-stream () null)
@@ -237,7 +326,7 @@
                    "the durable assistant record clears the stream")
       (test-assert (null (getf state :turn-active-p))
                    "the durable assistant record completes the turn")
-      (test-assert (eql 1 (length (getf state :messages)))
+      (test-assert (eql 1 (length (getf state :entries)))
                    "the durable answer is the only history row"))
     (test-assert
      (desktop-projection-apply

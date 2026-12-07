@@ -554,7 +554,11 @@
 (defun desktop-conversation-view--render-messages (view state &key (scroll-p t))
   "Build changed rows before replacing history and track unread updates."
   (block desktop-conversation-view--render-messages
-    (let ((signature (getf state :messages)))
+    (let ((signature (remove-if-not
+                      (lambda (entry)
+                        (and (eq (getf entry :kind) :message)
+                             (not (getf entry :streaming-p))))
+                      (getf state :entries))))
       (unless (equal signature (desktop-conversation-view-last-history view))
         (let ((history (desktop-conversation-view-history-list view))
               (labels  (mapcar #'desktop-chat-message-row signature)))

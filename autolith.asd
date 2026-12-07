@@ -355,6 +355,7 @@
                                           (:file "application/procedure-commands")
                                           (:file "application/diagnosis-commands")
                                           (:file "application/operation")
+                                          (:file "application/client-plan")
                                           (:file "application/client-history")
                                           (:file "application/mission-schedules")
                                           (:file "application/mission-schedule-tools")
