@@ -218,6 +218,29 @@
 (defparameter *application-client-conversation-history-character-limit* 196608
   "Maximum semantic text in one structured client history page.")
 
+(defparameter *application-client-conversation-history-title-limit* 200
+  "Maximum characters in one semantic entry title.")
+
+(defparameter *application-client-conversation-history-summary-limit* 500
+  "Maximum characters in one semantic entry summary.")
+
+(defparameter *application-client-conversation-history-detail-limit* 4000
+  "Maximum characters in one semantic entry detail.")
+
+(defparameter *application-client-conversation-history-token-limit* 64
+  "Maximum characters in an identifier, tool name or argument key shown to a client.")
+
+(defparameter *application-client-conversation-history-argument-limit* 20
+  "Maximum argument keys named in one tool entry.")
+
+(-> application-client-conversation-history--entry-size (list) (integer 0))
+(defun application-client-conversation-history--entry-size (entry)
+  "Count the semantic text characters of ENTRY."
+  (loop for name in '(:text :title :summary :detail)
+        for value = (getf entry name)
+        when (stringp value)
+          sum (length value)))
+
 (-> application-client-conversation-history--image-metadata (list) list)
 (defun application-client-conversation-history--image-metadata (descriptors)
   "Return display-safe labels for DESCRIPTORS without their private details."
@@ -225,30 +248,171 @@
         when (listp descriptor)
           collect (list :label "Image attachment")))
 
+(-> application-client-conversation-history--token-p (t) boolean)
+(defun application-client-conversation-history--token-p (value)
+  "Return whether VALUE is a short plain identifier, never free-form text."
+  (and (stringp value)
+       (<= 1 (length value) *application-client-conversation-history-token-limit*)
+       (every (lambda (character)
+                (or (alphanumericp character) (find character "-_.:")))
+              value)))
+
+(-> application-client-conversation-history--entry
+    (list keyword string &key (:title (option string)) (:summary (option string))
+                              (:detail (option string)))
+    list)
+(defun application-client-conversation-history--entry
+    (record kind identifier &key title summary detail)
+  "Return a bounded activity entry for RECORD."
+  (append (list :sequence (application--record-sequence record)
+                :kind     kind
+                :id       identifier)
+          (when title
+            (list :title (bounded-string
+                          title :limit *application-client-conversation-history-title-limit*)))
+          (when summary
+            (list :summary (bounded-string
+                            summary :limit *application-client-conversation-history-summary-limit*)))
+          (when detail
+            (list :detail (bounded-string
+                           detail :limit *application-client-conversation-history-detail-limit*)))))
+
+(-> application-client-conversation-history--record-identifier (list) string)
+(defun application-client-conversation-history--record-identifier (record)
+  "Return the identifier of an entry no other record correlates with."
+  (format nil "record:~D" (application--record-sequence record)))
+
+(-> application-client-conversation-history--call-identifier (list t) string)
+(defun application-client-conversation-history--call-identifier (record call-id)
+  "Return the stable tool identifier for CALL-ID, or the record identifier."
+  (if (application-client-conversation-history--token-p call-id)
+      (format nil "tool:~A" call-id)
+      (application-client-conversation-history--record-identifier record)))
+
+(-> application-client-conversation-history--activity-kind (string) keyword)
+(defun application-client-conversation-history--activity-kind (operation)
+  "Return :PLAN for plan operations and :TOOL for every other operation."
+  (if (uiop:string-prefix-p "plan." operation) :plan :tool))
+
+(-> application-client-conversation-history--argument-keys (t) list)
+(defun application-client-conversation-history--argument-keys (arguments)
+  "Return the sorted plain key names of the JSON object encoded in ARGUMENTS."
+  (let ((object (handler-case (json-decode (if (stringp arguments) arguments "{}"))
+                  ((or json-error type-error) ()
+                    nil)))
+        (keys nil))
+    (when (json-object-p object)
+      (maphash (lambda (key value)
+                 (declare (ignore value))
+                 (when (application-client-conversation-history--token-p key)
+                   (push key keys)))
+               object))
+    (let ((sorted (sort keys #'string<)))
+      (subseq sorted 0 (min (length sorted)
+                            *application-client-conversation-history-argument-limit*)))))
+
+(-> application-client-conversation-history--provider-call (list) (option list))
+(defun application-client-conversation-history--provider-call (record)
+  "Project the function call in provider-item RECORD without its argument values."
+  (let ((item (handler-case (json-decode (or (getf (rest record) :wire-json) ""))
+                (error ()
+                  nil))))
+    (when (and (json-object-p item)
+               (equal (json-get item "type") "function_call"))
+      (let ((operation (function-call-canonical-name item))
+            (keys      (application-client-conversation-history--argument-keys
+                        (json-get item "arguments"))))
+        (when (application-client-conversation-history--token-p operation)
+          (application-client-conversation-history--entry
+           record
+           (application-client-conversation-history--activity-kind operation)
+           (application-client-conversation-history--call-identifier
+            record (json-get item "call_id"))
+           :title   operation
+           :summary "requested"
+           :detail  (when keys
+                      (format nil "Arguments: ~{~A~^, ~}" keys))))))))
+
+(-> application-client-conversation-history--tool-result (list) (option list))
+(defun application-client-conversation-history--tool-result (record)
+  "Project tool-result RECORD as a lifecycle label without its output."
+  (let ((properties (rest record)))
+    (when (application-client-conversation-history--token-p (getf properties :tool))
+      (application-client-conversation-history--entry
+       record
+       (application-client-conversation-history--activity-kind (getf properties :tool))
+       (application-client-conversation-history--call-identifier
+        record (getf properties :call-id))
+       :title   (getf properties :tool)
+       :summary (if (eq (getf properties :status) ':error) "failed" "completed")))))
+
+(-> application-client-conversation-history--job (list) list)
+(defun application-client-conversation-history--job (record)
+  "Project the job completion carried by user-message RECORD."
+  (let* ((completion (getf (rest record) :job-completion))
+         (job-id     (getf completion :job-id)))
+    (application-client-conversation-history--entry
+     record :job
+     (if (application-client-conversation-history--token-p job-id)
+         (format nil "job:~A" job-id)
+         (application-client-conversation-history--record-identifier record))
+     :title (format nil "Job ~A"
+                    (case (getf completion :outcome)
+                      (:cancellation-pending "cancellation pending")
+                      (:success "completed")
+                      (:failure "failed")
+                      (:cancelled "cancelled")
+                      (otherwise "result received"))))))
+
+(-> application-client-conversation-history--memory (list) (option list))
+(defun application-client-conversation-history--memory (record)
+  "Project the recall counters and short identifiers of provider metadata RECORD."
+  (let ((knowledge (getf (getf (rest record) :metadata) :knowledge)))
+    (when (consp knowledge)
+      (let ((ids (remove-if-not #'application-client-conversation-history--token-p
+                                (getf knowledge :ids))))
+        (application-client-conversation-history--entry
+         record :memory (application-client-conversation-history--record-identifier record)
+         :title   "Memory recalled"
+         :summary (format nil "~D fact~:P, ~D change~:P"
+                          (or (getf knowledge :facts) 0) (or (getf knowledge :changes) 0))
+         :detail  (when ids
+                    (format nil "Memory IDs: ~{~A~^, ~}" ids)))))))
+
 (-> application-client-conversation-history--record (list) (option list))
 (defun application-client-conversation-history--record (record)
   "Project durable RECORD as a display-safe semantic client value, or NIL.
 
-Raw tool results, provider calls and state records are chat noise, so only
-visible user and assistant messages leave the server."
+History and live records share this adapter. Raw tool arguments and results,
+provider payloads and state records never leave the server."
   (let ((properties (rest record)))
     (case (first record)
       (:message
-       (let ((images (application-client-conversation-history--image-metadata
-                      (getf properties :images))))
-         (append (list :sequence (application--record-sequence record)
-                       :kind     :message
-                       :role     (getf properties :role)
-                       :text     (conversation-record-search-text record))
-                 (when images
-                   (list :images images)))))
+       (if (getf properties :job-completion)
+           (application-client-conversation-history--job record)
+           (let ((images (application-client-conversation-history--image-metadata
+                          (getf properties :images))))
+             (append (list :sequence (application--record-sequence record)
+                           :kind     :message
+                           :id       (application-client-conversation-history--record-identifier
+                                      record)
+                           :role     (getf properties :role)
+                           :text     (conversation-record-search-text record))
+                     (when images
+                       (list :images images))))))
       (:provider-item
        (let ((text (conversation--record-preview record)))
-         (when (non-empty-string-p text)
-           (list :sequence (application--record-sequence record)
-                 :kind     :message
-                 :role     :assistant
-                 :text     text))))
+         (if (non-empty-string-p text)
+             (list :sequence (application--record-sequence record)
+                   :kind     :message
+                   :id       (application-client-conversation-history--record-identifier record)
+                   :role     :assistant
+                   :text     text)
+             (application-client-conversation-history--provider-call record))))
+      (:tool-result
+       (application-client-conversation-history--tool-result record))
+      (:provider
+       (application-client-conversation-history--memory record))
       (otherwise
        nil))))
 
@@ -284,20 +448,28 @@ visible user and assistant messages leave the server."
                 (more-p    nil))
             (loop
              (multiple-value-bind (records candidate-count)
-                 (application--history-page-records application floor count)
+                 (application--history-page-records
+                  application floor count
+                  :visible-p (lambda (application record)
+                               (declare (ignore application))
+                               (not (null (application-client-conversation-history--record
+                                           record)))))
                (let ((budget-stop-p nil))
                  (dolist (record (reverse records))
                    (when-let ((semantic
                                 (application-client-conversation-history--record
                                  record)))
-                     (let* ((text (getf semantic :text))
-                            (size (if text (length text) 0)))
+                     (let ((size (application-client-conversation-history--entry-size
+                                  semantic)))
                        (when (> size remaining)
                          (if selected
                              (setf budget-stop-p t)
-                             (let ((bounded (bounded-string text :limit remaining)))
+                             (let* ((text    (getf semantic :text))
+                                    (limit   (max 0 (- remaining (- size (length text)))))
+                                    (bounded (bounded-string text :limit limit)))
                                (setf (getf semantic :text) bounded
-                                     size (length bounded)))))
+                                     size (application-client-conversation-history--entry-size
+                                           semantic)))))
                        (unless budget-stop-p
                          (decf remaining size)
                          (setf cursor (getf semantic :sequence))
@@ -313,7 +485,7 @@ visible user and assistant messages leave the server."
                    (t
                     (return))))))
             (list :conversation (conversation-identifier current)
-                  :records      selected
+                  :entries      selected
                   :cursor       cursor
                   :more-p       more-p)))))))
 

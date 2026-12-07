@@ -46,7 +46,7 @@
                 (case command
                   (:conversation-history
                    (list :conversation "conversation"
-                         :records      (desktop-connection-tests--records)
+                         :entries      (desktop-connection-tests--records)
                          :cursor       1
                          :more-p       nil))
                   (:approval-snapshot
@@ -333,7 +333,7 @@ removes mutable self tools."
                         (list :outcome :ok
                               :value
                               (list :conversation "conversation"
-                                    :records
+                                    :entries
                                     (if (and (getf arguments :before-sequence)
                                              (<= 6 (getf arguments :before-sequence)))
                                         (list snapshot-record)

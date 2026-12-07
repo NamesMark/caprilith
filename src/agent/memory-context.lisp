@@ -401,7 +401,10 @@ Changes to facts this conversation was given earlier are explained once."
                :changes           (if changes (knowledge-change-contribution-count changes) 0)
                :change-characters (if changes
                                       (length (context-contribution-evidence changes))
-                                      0)))
+                                      0)
+               :ids               (mapcar (lambda (match)
+                                            (memory-short-identifier (memory-match-memory match)))
+                                          selected)))
             (remove
              nil
              (list

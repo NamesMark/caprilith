@@ -3150,11 +3150,13 @@ the entry's text as a :PRESENT event."
                               (:before-sequence (option integer))
                               (:limit (integer 1))
                               (:outcomes (option hash-table))
-                              (:collect-p boolean))
+                              (:collect-p boolean)
+                              (:visible-p function))
     (values list integer integer integer hash-table hash-table))
 (defun application--select-history-records
     (application map-records &key (after-sequence 0) before-sequence
-                                 limit outcomes (collect-p t))
+                                 limit outcomes (collect-p t)
+                                 (visible-p #'application--record-visible-p))
   "Select raw history records and lifecycle outcomes before formatting a page.
 
 MAP-RECORDS calls its argument chronologically and returns its storage position.
@@ -3218,7 +3220,7 @@ Retain decoded sources only for selected records and their latest outcomes."
                      (setf latest-sequence (max latest-sequence sequence))
                      (when (and collect-p (> sequence after-sequence)
                                 (or (null before-sequence) (< sequence before-sequence))
-                                (application--record-visible-p application record))
+                                (funcall visible-p application record))
                        (multiple-value-bind (ignored evicted)
                            (deque-push-back records record)
                          (declare (ignore ignored))
@@ -3488,9 +3490,10 @@ remain finalized so later conversation replay cannot duplicate streamed rows."
   nil)
 
 (-> application--history-page-records
-    (application integer integer)
+    (application integer integer &key (:visible-p function))
     (values list integer hash-table hash-table))
-(defun application--history-page-records (application floor limit)
+(defun application--history-page-records
+    (application floor limit &key (visible-p #'application--record-visible-p))
   "Return the newest LIMIT raw candidates before FLOOR with bounded outcomes and sources.
 
 The second value is larger than LIMIT if earlier candidates exist.
@@ -3516,7 +3519,7 @@ too, because it can contain the outcomes of the last calls of the page."
                                                (and later (list (first later)))))
                         (conversation--map-segment-records identity segment callback)))
                     0)
-                  :before-sequence floor :limit limit)
+                  :before-sequence floor :limit limit :visible-p visible-p)
                (declare (ignore latest position))
                (when (or (> candidate-count limit)
                          (>= segment-count (length earlier)))

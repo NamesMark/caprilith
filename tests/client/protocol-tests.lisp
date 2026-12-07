@@ -153,21 +153,10 @@
                    "type" "message" "role" "assistant"
                    "content" (vector (json-object "type" "output_text"
                                                   "text" "The answer"))))))
-         (tool-provider
-           (list :provider-item
-                 :seq 7 :time 103
-                 :wire-json
-                 (json-encode
-                  (json-object "type" "function_call" "name" "shell"
-                               "arguments" "{\"cmd\":\"ls\"}"))))
-         (tool-result
-           (list :tool-result :seq 8 :time 104 :call-id "call-1"
-                 :tool "shell" :status :ok :details '(:command "ls")
-                 :output "private tool output"))
          (projection (lambda (record)
                        (application-client-conversation-history--record record))))
     (test-assert
-     (equal '(:sequence 4 :kind :message :role :user
+     (equal '(:sequence 4 :kind :message :id "record:4" :role :user
               :text "look" :images ((:label "Image attachment")))
             (funcall projection message))
      "a user message carries display-only image metadata")
@@ -181,10 +170,8 @@
                         (eq :assistant (getf assistant-row :role))
                         (equal "The answer" (getf assistant-row :text)))
                    "an assistant provider message becomes chat text"))
-    (test-assert (null (funcall projection tool-provider))
-                 "a provider tool call never enters history")
-    (test-assert (null (funcall projection tool-result))
-                 "a raw tool result never enters history")
+    (test-assert (null (funcall projection (list :tool-state :seq 9)))
+                 "an unknown record has no semantic entry")
     (dolist (record (list message image-only assistant))
       (let ((row (funcall projection record)))
         (test-assert (not (or (search "screen.png" (princ-to-string row))
@@ -245,7 +232,7 @@
                      (third-sequence
                        (append-message "third history words"))
                      (first-page (page 2))
-                     (records    (getf first-page :records)))
+                     (records    (getf first-page :entries)))
                 (test-assert (equal (getf first-page :conversation) identifier)
                              "the page names its conversation")
                 (test-assert
@@ -268,7 +255,7 @@
                                   (getf first-page :more-p))
                              "the cursor names the oldest record of the page")
                 (let* ((second-page (page 2 (getf first-page :cursor)))
-                       (older       (getf second-page :records)))
+                       (older       (getf second-page :entries)))
                   (test-assert
                    (equal (mapcar (lambda (record) (getf record :sequence)) older)
                           (list first-sequence))
@@ -286,19 +273,15 @@
 
 (-> client-protocol-tests--append-filtered-calls (conversation integer) null)
 (defun client-protocol-tests--append-filtered-calls (conversation count)
-  "Append COUNT durable provider calls that project to no semantic row."
+  "Append COUNT durable records that project to no semantic entry."
   (loop repeat count
-        do (conversation-append-provider-item
-            conversation
-            (json-object "type" "function_call"
-                         "call_id" (make-identifier)
-                         "namespace" "shell" "name" "run"
-                         "arguments" "{\"command\":\"true\"}")))
+        do (conversation-append-provider-metadata
+            conversation (list :request-number 1)))
   nil)
 
 (-> test-client-conversation-history-filtered-pages () null)
 (defun test-client-conversation-history-filtered-pages ()
-  "Test pagination reaches a visible row beyond a full raw page of filtered records."
+  "Test pagination skips records that project to no entry without losing a visible one."
   (client-protocol-tests--call
    (lambda (application entry)
      (let* ((conversation (application-conversation application))
@@ -334,18 +317,18 @@
                 (client-protocol-tests--append-filtered-calls conversation 2)
                 (let ((newer (say "newer visible words")))
                   (client-protocol-tests--append-filtered-calls conversation 2)
-                  (let* ((first-page (page 2))
-                         (records    (getf first-page :records)))
+                  (let* ((first-page (page 1))
+                         (records    (getf first-page :entries)))
                     (test-assert
                      (equal (mapcar (lambda (record) (getf record :text)) records)
                             (list "newer visible words"))
-                     "the first page over-fetches past a full filtered raw page")
+                     "records without a projection never occupy page slots")
                     (test-assert (equal (getf first-page :cursor) newer)
                                  "the first page cursor names its visible row")
                     (test-assert (getf first-page :more-p)
                                  "the first page reports older history")
-                    (let* ((second-page (page 2 (getf first-page :cursor)))
-                           (older       (getf second-page :records)))
+                    (let* ((second-page (page 1 (getf first-page :cursor)))
+                           (older       (getf second-page :entries)))
                       (test-assert
                        (equal (mapcar (lambda (record) (getf record :sequence)) older)
                               (list oldest))
@@ -391,13 +374,129 @@
                        (getf (getf reply :result) :value)))
                 (test-assert (eq (getf (getf reply :result) :outcome) ':ok)
                              "the native conversation history method answers")
-                (test-assert (null (getf page :records))
+                (test-assert (null (getf page :entries))
                              "entirely filtered history returns no rows")
                 (test-assert (null (getf page :cursor))
                              "entirely filtered history has no unusable cursor")
                 (test-assert (not (getf page :more-p))
                              "entirely filtered history reports exhaustion")))
          (world-terminal-client-close connection)))))
+  nil)
+
+(-> test-application-client-semantic-activity () null)
+(defun test-application-client-semantic-activity ()
+  "Test history and live records share one bounded, display-safe activity projection."
+  (client-protocol-tests--call
+   (lambda (application entry)
+     (declare (ignore entry))
+     (let* ((conversation (application-conversation application))
+            (secret       "SECRET-VALUE")
+            (call-id      "call-7"))
+       (conversation-append-user-message conversation "start")
+       (conversation-append-provider-item
+        conversation
+        (json-object "type" "function_call" "call_id" call-id
+                     "namespace" "shell" "name" "run"
+                     "arguments" (json-encode (json-object "command" secret "cwd" "/etc"))))
+       (conversation-append-tool-result
+        conversation call-id :tool-name "shell.run" :tool-label "shell"
+        :output secret :details (list :command secret) :success-p nil)
+       (conversation-append-provider-item
+        conversation
+        (json-object "type" "function_call" "call_id" "plan-1"
+                     "namespace" "plan" "name" "update"
+                     "arguments" (json-encode (json-object "steps" (vector)))))
+       (conversation-append-user-message
+        conversation secret
+        :automatic-p t
+        :job-completion (list :job-id "job-9" :outcome :failure :summary secret))
+       (conversation-append-provider-metadata
+        conversation
+        (list :request-number 1
+              :knowledge (list :facts 2 :fact-characters 10 :changes 1 :change-characters 5
+                               :tool-calls 0 :ids (list "mem-a" "mem b")
+                               :body secret)))
+       (let* ((page    (application-client-conversation-history application :limit 200))
+              (entries (getf page :entries))
+              (text    (prin1-to-string entries)))
+         (flet ((entry (kind)
+                  (find kind entries :key (lambda (item) (getf item :kind)))))
+           (test-assert (every (lambda (item)
+                                 (and (integerp (getf item :sequence))
+                                      (stringp (getf item :id))
+                                      (keywordp (getf item :kind))))
+                               entries)
+                        "every entry has a sequence, kind and identifier")
+           (test-assert (null (search secret text))
+                        "no argument value, output, detail or summary crosses the boundary")
+           (test-assert (null (search "/etc" text))
+                        "no argument path crosses the boundary")
+           (let ((tool-ids (loop for item in entries
+                                 when (eq (getf item :kind) :tool)
+                                   collect (getf item :id))))
+             (test-assert (equal tool-ids '("tool:call-7" "tool:call-7"))
+                          "a call and its result correlate under one identifier"))
+           (test-assert (equal "Arguments: command, cwd"
+                               (getf (find "requested" entries
+                                           :key (lambda (item) (getf item :summary))
+                                           :test #'equal)
+                                     :detail))
+                        "tool detail names sorted argument keys only")
+           (test-assert (equal "failed"
+                               (getf (find "failed" entries
+                                           :key (lambda (item) (getf item :summary))
+                                           :test #'equal)
+                                     :summary))
+                        "a failed result uses a lifecycle label")
+           (test-assert (eq :plan (getf (entry :plan) :kind))
+                        "plan operations project as plan activity")
+           (test-assert (and (equal "job:job-9" (getf (entry :job) :id))
+                             (equal "Job failed" (getf (entry :job) :title))
+                             (null (getf (entry :job) :text)))
+                        "a job completion uses its stable identifier and label only")
+           (let ((memory (entry :memory)))
+             (test-assert (and (equal "2 facts, 1 change" (getf memory :summary))
+                               (equal "Memory IDs: mem-a" (getf memory :detail)))
+                          "memory activity keeps counters and safe identifiers only")))
+         (dolist (record (list (list :provider-item :seq 3 :wire-json "not json")
+                               (list :tool-state :seq 4)))
+           (test-assert (null (application-client-conversation-history--record record))
+                        "unknown or malformed records return no entry")))
+       (let ((long (make-string 9000 :initial-element #\a)))
+         (let ((entry (application-client-conversation-history--entry
+                       (list :message :seq 5) :memory "record:5"
+                       :title long :summary long :detail long)))
+           (test-assert (and (<= (length (getf entry :summary)) 500)
+                             (<= (length (getf entry :detail)) 4000)
+                             (= (application-client-conversation-history--entry-size entry)
+                                (+ (length (getf entry :title)) (length (getf entry :summary))
+                                   (length (getf entry :detail)))))
+                        "summary and detail are bounded and all semantic fields are counted")))
+       (let ((big (make-string 100000 :initial-element #\b)))
+         (conversation-append-user-message conversation big)
+         (conversation-append-user-message conversation big)
+         (conversation-append-user-message conversation "newest")
+         (let* ((first-page (application-client-conversation-history application :limit 200))
+                (second-page (application-client-conversation-history
+                              application :limit 200 :before-sequence (getf first-page :cursor))))
+           (test-assert (<= (reduce #'+ (getf first-page :entries)
+                                    :key #'application-client-conversation-history--entry-size)
+                            196608)
+                        "a page stays within the semantic character budget")
+           (test-assert (and (getf first-page :more-p)
+                             (< (getf second-page :cursor) (getf first-page :cursor)))
+                        "a budget-stopped page continues below its cursor")))
+       (loop repeat 205 do (conversation-append-user-message conversation "x"))
+       (let* ((first-page  (application-client-conversation-history application :limit 500))
+              (second-page (application-client-conversation-history
+                            application :limit 500 :before-sequence (getf first-page :cursor))))
+         (test-assert (and (= 200 (length (getf first-page :entries)))
+                           (getf first-page :more-p)
+                           (= (getf first-page :cursor)
+                              (getf (first (getf first-page :entries)) :sequence))
+                           (< (getf (first (last (getf second-page :entries))) :sequence)
+                              (getf first-page :cursor)))
+                      "a page stops at 200 entries and continues without skipping")))))
   nil)
 
 (-> test-client-approval-snapshot-fresh () null)

@@ -1590,7 +1590,26 @@
       (test-assert (equal (knowledge-usage-report conversation)
                           '(:requests 2 :facts 2 :changes 0 :tool-calls 1
                             :estimated-recall-tokens 100 :request-tokens 2530))
-                   "recalled facts are attributed once, and requests without knowledge are not")))
+                   "recalled facts are attributed once, and requests without knowledge are not")
+      (knowledge-usage-note (conversation-identifier conversation)
+                            :facts 1 :fact-characters 40
+                            :ids (list "abc-123" "has space" (make-string 200 :initial-element #\a)
+                                       "def-456"))
+      (knowledge-usage-capture conversation :request-number 5 :usage (json-object))
+      (let ((replayed nil))
+        (conversation-map-records
+         conversation
+         (lambda (record)
+           (when-let ((knowledge (and (eq (first record) :provider)
+                                      (getf (getf (rest record) :metadata) :knowledge))))
+             (push knowledge replayed))))
+        (test-assert (equal '("abc-123" "def-456") (getf (first replayed) :ids))
+                     "safe short memory identifiers persist and replay beside the counters")
+        (test-assert (and (= 1 (getf (first replayed) :facts))
+                          (not (find-if #'stringp (first replayed) :key #'identity)))
+                     "the counters survive and no memory body is stored")
+        (test-assert (null (getf (second replayed) :ids))
+                     "a request without identifiers stores none"))))
   nil)
 
 (-> test-knowledge-view-cache () null)

@@ -5,19 +5,39 @@
 (defparameter *knowledge-usage-characters-per-token* 4
   "Characters per token used to estimate the tokens of recalled knowledge text.")
 
+(defparameter *knowledge-usage-identifier-limit* 32
+  "Maximum characters in one memory identifier kept beside the usage counters.")
+
+(defparameter *knowledge-usage-identifier-count-limit* 20
+  "Maximum memory identifiers kept beside the usage counters.")
+
 (defvar *knowledge-usage-notes* (make-hash-table :test #'equal :synchronized t)
   "Each conversation's knowledge recall in the request being prepared.")
 
 (-> knowledge-usage-note
     (string &key (:facts (integer 0)) (:fact-characters (integer 0))
-                 (:changes (integer 0)) (:change-characters (integer 0)))
+                 (:changes (integer 0)) (:change-characters (integer 0))
+                 (:ids list))
     null)
 (defun knowledge-usage-note (conversation &key (facts 0) (fact-characters 0)
-                                               (changes 0) (change-characters 0))
-  "Remember what knowledge recall added to CONVERSATION's next request."
-  (setf (gethash conversation *knowledge-usage-notes*)
-        (list :facts facts :fact-characters fact-characters
-              :changes changes :change-characters change-characters))
+                                               (changes 0) (change-characters 0) ids)
+  "Remember what knowledge recall added to CONVERSATION's next request.
+
+IDS are short memory identifiers. Anything else is dropped, so no memory text
+reaches the stored metadata."
+  (let ((safe-ids (loop for id in ids
+                        when (and (stringp id)
+                                  (<= 1 (length id) *knowledge-usage-identifier-limit*)
+                                  (every (lambda (character)
+                                           (or (alphanumericp character) (find character "-_")))
+                                         id))
+                          collect id)))
+    (setf (gethash conversation *knowledge-usage-notes*)
+          (append (list :facts facts :fact-characters fact-characters
+                        :changes changes :change-characters change-characters)
+                  (when safe-ids
+                    (list :ids (subseq safe-ids 0 (min (length safe-ids)
+                                                       *knowledge-usage-identifier-count-limit*)))))))
   nil)
 
 (-> knowledge-usage--tool-call-p (t) boolean)
