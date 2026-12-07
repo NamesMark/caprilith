@@ -122,6 +122,12 @@
     test-desktop-avatar-destroy
     test-desktop-avatar-animation-frames
     test-desktop-avatar-visual-states
+    test-desktop-avatar-reactions
+    test-desktop-avatar-reaction-clips
+    test-desktop-avatar-reaction-playback
+    test-desktop-avatar-stale-completion
+    test-desktop-avatar-reaction-reduced-motion
+    test-desktop-avatar-click-reaction
     test-desktop-approval-answer
     test-desktop-operations-approval-detached
     test-desktop-approval-reconnect

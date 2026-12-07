@@ -8,15 +8,22 @@
 The desktop test binds a function that inspects and closes the window on the
 GTK thread. Without an observer the smoke run closes the window at once.")
 
+(-> desktop-application--avatar-clicked (desktop-avatar desktop-conversation-view) null)
+(defun desktop-application--avatar-clicked (avatar view)
+  "Grin at the user and focus the composer without sending anything."
+  (desktop-avatar-play avatar :grin)
+  (desktop-conversation-view-focus-composer view)
+  nil)
+
 (-> desktop-application--wire-avatar (desktop-avatar desktop-conversation-view) null)
 (defun desktop-application--wire-avatar (avatar view)
-  "Attach AVATAR to VIEW and focus the composer when it is clicked."
+  "Attach AVATAR to VIEW and react when it is clicked."
   (desktop-conversation-view-set-avatar view avatar)
   (let ((controller (gtk:make-gesture-click)))
     (gtk:connect controller "pressed"
                  (lambda (controller n-press x y)
                    (declare (ignore controller n-press x y))
-                   (desktop-conversation-view-focus-composer view)))
+                   (desktop-application--avatar-clicked avatar view)))
     (gtk:widget-add-controller (desktop-avatar-widget avatar) controller))
   nil)
 

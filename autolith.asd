@@ -680,7 +680,8 @@
                             (:file "src/desktop/mutation")
                             (:file "src/desktop/commit")
                             (:file "src/desktop/generations")
-                            (:file "src/desktop/supervisor")))
+                            (:file "src/desktop/supervisor")
+                            (:file "src/desktop/reactions")))
 
 (asdf:defsystem #:autolith/desktop
   :description             "Optional GTK4 desktop for Caprilith."
@@ -710,7 +711,10 @@
                                               (:static-file "idle_blink.png")
                                               (:static-file "idle_mouth.png")
                                               (:static-file "sleep.png")
-                                              (:static-file "glitch.png")))
+                                              (:static-file "glitch.png")
+                                              (:static-file "arrive.png")
+                                              (:static-file "wake.png")
+                                              (:static-file "grin.png")))
                                             (:static-file "LICENSE.md")
                                             (:static-file "THIRD-PARTY-NOTICES.md")))))))
 

@@ -365,8 +365,8 @@ directory must never decide whether a world is running."
       (test-assert entry-called-p
                    "the desktop reaches its GTK entry boundary")
       (test-assert (and (hash-table-p clips-at-entry)
-                        (= 5 (hash-table-count clips-at-entry)))
-                   "all five Capri clips decode before GTK starts")))
+                        (= 8 (hash-table-count clips-at-entry)))
+                   "all eight Capri clips decode before GTK starts")))
   nil)
 
 (-> test-desktop-open-channel-never-starts-world () null)

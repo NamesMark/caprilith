@@ -121,7 +121,12 @@
   (reduced-motion-p nil)
   (visible-p t)
   (timer-id nil)
-  (destroyed-p nil))
+  (destroyed-p nil)
+  (memory nil :type list)
+  (reaction nil :type list)
+  (reaction-start-tick 0 :type (integer 0 *))
+  (reaction-generation 0 :type (integer 0 *))
+  (sequence 0 :type (integer 0 *)))
 
 (-> desktop-avatar--animated-state-p (keyword) boolean)
 (defun desktop-avatar--animated-state-p (state)
@@ -145,6 +150,25 @@
       (setf (desktop-avatar-timer-id avatar) nil)))
   nil)
 
+(-> desktop-avatar--complete-reaction (desktop-avatar integer) null)
+(defun desktop-avatar--complete-reaction (avatar generation)
+  "End AVATAR's reaction when GENERATION still names it."
+  (setf (desktop-avatar-reaction avatar)
+        (desktop-reaction-complete (desktop-avatar-reaction avatar) generation))
+  nil)
+
+(-> desktop-avatar--finish-reaction (desktop-avatar) null)
+(defun desktop-avatar--finish-reaction (avatar)
+  "End AVATAR's reaction once its clip has played every frame."
+  (let ((reaction (desktop-avatar-reaction avatar)))
+    (when (and reaction
+               (null (desktop-capri-reaction-frame
+                      (getf reaction :clip)
+                      (- (desktop-avatar-tick avatar)
+                         (desktop-avatar-reaction-start-tick avatar)))))
+      (desktop-avatar--complete-reaction avatar (getf reaction :generation))))
+  nil)
+
 (-> desktop-avatar--tick (desktop-avatar) boolean)
 (defun desktop-avatar--tick (avatar)
   "Advance one bounded frame and return whether another frame is wanted."
@@ -152,6 +176,7 @@
     ((desktop-avatar--should-animate-p avatar)
      (setf (desktop-avatar-tick avatar)
            (1+ (desktop-avatar-tick avatar)))
+     (desktop-avatar--finish-reaction avatar)
      (gtk:widget-queue-draw (desktop-avatar-widget avatar))
      t)
     (t
@@ -423,12 +448,14 @@
 
 (-> desktop-avatar--draw-state
     (keyword &key (:tick integer) (:context t) (:width integer)
-     (:height integer))
+     (:height integer) (:clip (option keyword)) (:clip-frame (option integer)))
     null)
-(defun desktop-avatar--draw-state (state &key tick context width height)
+(defun desktop-avatar--draw-state
+    (state &key tick context width height clip clip-frame)
   "Draw one companion frame for STATE and TICK.
 
-The drawing depends only on the projected avatar state and its bounded tick."
+The drawing depends only on the projected avatar state, its bounded tick and
+any one-shot CLIP frame, which replaces the state's own sprite layers."
   (let* ((width       (coerce width 'double-float))
          (height      (coerce height 'double-float))
          (unit        (min width height))
@@ -454,7 +481,9 @@ The drawing depends only on the projected avatar state and its bounded tick."
        context :center-x center-x :center-y shadow-y
                :body-width body-width :body-height body-height
                :shadow-scale 1.0d0)
-      (dolist (layer (desktop-capri-state-layers state tick))
+      (dolist (layer (if (and clip clip-frame)
+                         (list (desktop-capri-clip-layer clip clip-frame))
+                         (desktop-capri-state-layers state tick)))
         (desktop-capri-draw-layer context layer
                                   :x 0.0d0 :y 0.0d0
                                   :width width :height height))
@@ -488,9 +517,25 @@ The drawing depends only on the projected avatar state and its bounded tick."
 (defun desktop-avatar--draw (avatar &key context width height)
   "Draw AVATAR's current frame unless it has been destroyed."
   (unless (desktop-avatar-destroyed-p avatar)
-    (desktop-avatar--draw-state (desktop-avatar-state avatar)
-                                :tick (desktop-avatar-tick avatar)
-                                :context context :width width :height height))
+    (let* ((reduced-p  (desktop-avatar-reduced-motion-p avatar))
+           (selection  (desktop-reaction-select
+                        (desktop-avatar-state avatar)
+                        (desktop-avatar-reaction avatar)
+                        (desktop-avatar-sequence avatar)
+                        reduced-p))
+           (clip       (getf selection :clip)))
+      (desktop-avatar--draw-state
+       (desktop-avatar-state avatar)
+       :tick (desktop-avatar-tick avatar)
+       :context context :width width :height height
+       :clip clip
+       :clip-frame (and clip
+                        (if reduced-p
+                            (getf selection :frame)
+                            (desktop-capri-reaction-frame
+                             clip
+                             (- (desktop-avatar-tick avatar)
+                                (desktop-avatar-reaction-start-tick avatar))))))))
   nil)
 
 (cffi:defcallback desktop-avatar--draw-callback :void
@@ -545,7 +590,43 @@ Call this on the GTK main loop."
              (member state +desktop-avatar-states+))
     (unless (eq state (desktop-avatar-state avatar))
       (setf (desktop-avatar-state avatar) state)
+      (unless (eq state :idle)
+        (setf (desktop-avatar-reaction avatar) nil))
       (desktop-avatar--refresh avatar)))
+  nil)
+
+(-> desktop-avatar-play (desktop-avatar keyword) null)
+(defun desktop-avatar-play (avatar clip)
+  "Play the one-shot CLIP once when AVATAR's base state is idle.
+
+Call this on the GTK main loop."
+  (when (and (desktop-avatar-p avatar)
+             (not (desktop-avatar-destroyed-p avatar))
+             (eq (desktop-avatar-state avatar) :idle))
+    (setf (desktop-avatar-reaction avatar)
+          (desktop-reaction-start
+           clip
+           (incf (desktop-avatar-reaction-generation avatar))
+           (desktop-avatar-sequence avatar))
+          (desktop-avatar-reaction-start-tick avatar)
+          (desktop-avatar-tick avatar))
+    (desktop-avatar--refresh avatar))
+  nil)
+
+(-> desktop-avatar-observe (desktop-avatar list) null)
+(defun desktop-avatar-observe (avatar state)
+  "Show projection STATE's base avatar and play any reaction it just earned.
+
+Call this on the GTK main loop with each rendered projection state."
+  (when (and (desktop-avatar-p avatar)
+             (not (desktop-avatar-destroyed-p avatar)))
+    (multiple-value-bind (memory clip)
+        (desktop-reaction-observe (desktop-avatar-memory avatar) state)
+      (setf (desktop-avatar-memory avatar)   memory
+            (desktop-avatar-sequence avatar) (or (getf state :sequence) 0))
+      (desktop-avatar-set-state avatar (getf state :avatar))
+      (when clip
+        (desktop-avatar-play avatar clip))))
   nil)
 
 (-> desktop-avatar-set-reduced-motion (desktop-avatar t) null)
@@ -559,7 +640,8 @@ Call this on the GTK main loop."
       (unless (eq enabled-p (desktop-avatar-reduced-motion-p avatar))
         (setf (desktop-avatar-reduced-motion-p avatar) enabled-p)
         (when enabled-p
-          (setf (desktop-avatar-tick avatar) 0))
+          (setf (desktop-avatar-tick avatar) 0
+                (desktop-avatar-reaction-start-tick avatar) 0))
         (desktop-avatar--refresh avatar))))
   nil)
 

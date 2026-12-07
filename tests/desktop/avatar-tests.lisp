@@ -201,8 +201,8 @@
                                 (truename (desktop-capri-clip-pathname clip)))
                          (format nil "~A resolves through its ASDF-relative path"
                                  key))))))
-    (test-assert (eql 5 (hash-table-count clips))
-                 "the clip table holds exactly the five bundled strips"))
+    (test-assert (eql 8 (hash-table-count clips))
+                 "the clip table holds five state strips and three reaction strips"))
   nil)
 
 (-> test-desktop-capri-frame-timing () null)
@@ -480,3 +480,326 @@
          (%desktop-avatar-tests-context-destroy context)
          (%desktop-avatar-tests-surface-destroy surface)))))
   nil)
+
+
+;;;; -- Capri Reaction Tests --
+
+(-> desktop-avatar-tests--projection (&key (:avatar keyword) (:connection keyword)
+                                           (:turn-p boolean) (:sequence integer))
+    list)
+(defun desktop-avatar-tests--projection
+    (&key (avatar :idle) (connection :ready) turn-p (sequence 1))
+  "Return the projection state fields the reaction observer reads."
+  (list :avatar avatar :connection-state connection
+        :turn-active-p turn-p :sequence sequence))
+
+(-> desktop-avatar-tests--observed-clips (list) list)
+(defun desktop-avatar-tests--observed-clips (states)
+  "Feed STATES to the reaction observer in order and return each triggered clip."
+  (let ((memory nil))
+    (mapcar (lambda (state)
+              (multiple-value-bind (next clip)
+                  (desktop-reaction-observe memory state)
+                (setf memory next)
+                clip))
+            states)))
+
+(-> desktop-avatar-tests--tick-until-done (desktop-avatar integer) integer)
+(defun desktop-avatar-tests--tick-until-done (avatar limit)
+  "Tick AVATAR until its reaction ends and return the ticks used, or LIMIT."
+  (loop for ticks from 0 below limit
+        while (desktop-avatar-reaction avatar)
+        do (desktop-avatar--tick avatar)
+        finally (return ticks)))
+
+(-> desktop-avatar-tests--render-clip-bytes (keyword integer)
+    (simple-array (unsigned-byte 8) *))
+(defun desktop-avatar-tests--render-clip-bytes (clip frame)
+  "Render idle with CLIP at FRAME through the pure renderer and return its bytes."
+  (let ((surface (%desktop-avatar-tests-surface-create
+                  0 +desktop-avatar-size+ +desktop-avatar-size+)))
+    (unwind-protect
+         (let ((context (%desktop-avatar-tests-context-create surface)))
+           (unwind-protect
+                (progn
+                  (desktop-avatar--draw-state
+                   :idle :tick 0 :context context
+                   :width +desktop-avatar-size+ :height +desktop-avatar-size+
+                   :clip clip :clip-frame frame)
+                  (desktop-avatar-tests--surface-bytes surface))
+             (%desktop-avatar-tests-context-destroy context)))
+      (%desktop-avatar-tests-surface-destroy surface))))
+
+(-> test-desktop-avatar-reactions () null)
+(defun test-desktop-avatar-reactions ()
+  "Reactions trigger on attach, reconnect, finished turns and select by priority."
+  (flet ((observed (&rest states)
+           (desktop-avatar-tests--observed-clips states))
+         (state (&rest arguments)
+           (apply #'desktop-avatar-tests--projection arguments)))
+    (test-assert
+     (equal '(nil :arrive nil)
+            (observed (state :avatar :disconnected :connection :disconnected)
+                      (state)
+                      (state)))
+     "the first successful attachment plays arrive once")
+    (test-assert
+     (equal '(:arrive nil nil :wake nil)
+            (observed (state)
+                      (state :avatar :disconnected :connection :disconnected)
+                      (state :avatar :disconnected :connection :disconnected)
+                      (state)
+                      (state)))
+     "a successful reconnect plays wake and never arrive again")
+    (test-assert
+     (equal '(:arrive nil nil :grin nil)
+            (observed (state)
+                      (state :avatar :thinking :turn-p t)
+                      (state :avatar :acting :turn-p t)
+                      (state)
+                      (state)))
+     "a finished response plays grin once")
+    (test-assert
+     (equal '(:arrive nil nil nil :grin)
+            (observed (state)
+                      (state :avatar :thinking :turn-p t)
+                      (state :avatar :waiting :turn-p t)
+                      (state :avatar :thinking :turn-p t)
+                      (state)))
+     "an approval wait inside a turn does not lose the finished response")
+    (test-assert
+     (equal '(:arrive nil nil)
+            (observed (state)
+                      (state :avatar :waiting)
+                      (state)))
+     "an approval settled without a turn plays nothing")
+    (test-assert
+     (equal '(:arrive nil nil)
+            (observed (state)
+                      (state :avatar :thinking :turn-p t)
+                      (state :avatar :error)))
+     "an error ending a turn plays nothing")
+    (test-assert
+     (equal '(:arrive nil)
+            (observed (state)
+                      (state :avatar :idle :turn-p t)))
+     "an idle status while the stream is still active plays nothing"))
+  (let ((reaction (desktop-reaction-start :grin 3 10)))
+    (dolist (base '(:disconnected :error :waiting :thinking :acting))
+      (let ((selection (desktop-reaction-select base reaction 10 nil)))
+        (test-assert (eq base (getf selection :state))
+                     (format nil "~A stays the base state" base))
+        (test-assert (null (getf selection :clip))
+                     (format nil "~A preempts the one-shot clip" base))))
+    (let ((selection (desktop-reaction-select :idle reaction 10 nil)))
+      (test-assert (and (eq :idle (getf selection :state))
+                        (eq :grin (getf selection :clip))
+                        (eql 3 (getf selection :generation))
+                        (null (getf selection :frame)))
+                   "an idle base plays its one-shot with its generation"))
+    (test-assert (null (getf (desktop-reaction-select :idle nil 10 nil) :clip))
+                 "idle without a reaction plays no clip")
+    (test-assert (null (getf (desktop-reaction-select :idle reaction 9 nil)
+                             :clip))
+                 "a reaction from a newer event than the projection is stale")
+    (test-assert (eql 8 (getf (desktop-reaction-select :idle reaction 10 t)
+                              :frame))
+                 "reduced motion picks grin's static middle frame")
+    (test-assert (eql 7 (getf (desktop-reaction-select
+                               :idle (desktop-reaction-start :arrive 1 10) 10 t)
+                              :frame))
+                 "reduced motion picks arrive's static middle frame")
+    (test-assert (eql 6 (getf (desktop-reaction-select
+                               :idle (desktop-reaction-start :wake 1 10) 10 t)
+                              :frame))
+                 "reduced motion picks wake's static middle frame")
+    (test-assert (eq reaction (desktop-reaction-complete reaction 2))
+                 "a stale completion leaves the newer reaction alone")
+    (test-assert (null (desktop-reaction-complete reaction 3))
+                 "the matching completion ends the reaction"))
+  nil)
+
+(-> test-desktop-avatar-reaction-clips () null)
+(defun test-desktop-avatar-reaction-clips ()
+  "The three reaction PNGs are the verified upstream bytes and match their metadata."
+  (let ((clips (desktop-capri-clips)))
+    (dolist (spec '((:arrive 14 15
+                     "be03a983e65d2de7fc9ef3f992759610431ee5f4a750af580d36dfe607ca51c7")
+                    (:wake 13 15
+                     "89a0ba1f5f000a310224ea074ff27c51da864301071a083c157f2213116555ba")
+                    (:grin 16 8
+                     "760e8f9378389d6776f9e2477ffcb9e2c62a0a56bffce328c5d8c6710b21dbd4")))
+      (destructuring-bind (key frames fps digest) spec
+        (let ((clip (gethash key clips)))
+          (test-assert clip (format nil "~A is registered" key))
+          (when clip
+            (test-assert (and (eql frames (desktop-capri-clip-frames clip))
+                              (eql 240 (desktop-capri-clip-cell-width clip))
+                              (eql 384 (desktop-capri-clip-cell-height clip))
+                              (eql fps (desktop-capri-clip-fps clip)))
+                         (format nil "~A has ~D frames of 240 by 384 at ~D FPS"
+                                 key frames fps))
+            (test-assert (and (eql (* frames 240)
+                                   (desktop-capri-clip-source-width clip))
+                              (eql 384 (desktop-capri-clip-source-height clip)))
+                         (format nil "~A's PNG matches its strip metadata" key))
+            (test-assert
+             (string= digest
+                      (ironclad:byte-array-to-hex-string
+                       (ironclad:digest-file
+                        :sha256 (desktop-capri-clip-pathname clip))))
+             (format nil "~A matches the verified upstream SHA-256" key))))))
+    (test-assert (null (probe-file
+                        (asdf:system-relative-pathname
+                         :autolith/desktop "assets/capri/sprites/click.png")))
+                 "the unused click strip is not bundled"))
+  nil)
+
+(-> test-desktop-avatar-reaction-playback () null)
+(defun test-desktop-avatar-reaction-playback ()
+  "One-shots play over the existing timer, end, and yield to newer base states."
+  (desktop-avatar-tests--with-avatar
+   (lambda (avatar)
+     (unwind-protect
+          (flet ((observe (&rest arguments)
+                   (desktop-avatar-observe
+                    avatar (apply #'desktop-avatar-tests--projection arguments)))
+                 (clip ()
+                   (getf (desktop-avatar-reaction avatar) :clip)))
+            (observe :avatar :disconnected :connection :disconnected)
+            (desktop-avatar-tests--check (null (clip))
+                                         "a disconnected projection plays nothing")
+            (observe :sequence 2)
+            (desktop-avatar-tests--check (eq :arrive (clip))
+                                         "the first attachment plays arrive")
+            (let ((timer (desktop-avatar-timer-id avatar)))
+              (desktop-avatar-tests--check (integerp timer)
+                                           "arrive plays on one animation timer")
+              (let ((ticks (desktop-avatar-tests--tick-until-done avatar 60)))
+                (desktop-avatar-tests--check
+                 (<= 27 ticks 31)
+                 "arrive ends after its 14 frames at 15 FPS")
+                (desktop-avatar-tests--check
+                 (eql timer (desktop-avatar-timer-id avatar))
+                 "ending a one-shot keeps the same idle timer")))
+            (desktop-avatar-tests--check
+             (and (null (clip)) (eq :idle (desktop-avatar-state avatar)))
+             "a finished one-shot returns to the idle base")
+            (observe :avatar :thinking :turn-p t :sequence 3)
+            (observe :sequence 4)
+            (desktop-avatar-tests--check (eq :grin (clip))
+                                         "a finished response plays grin")
+            (observe :avatar :waiting :sequence 5)
+            (desktop-avatar-tests--check
+             (and (null (clip)) (eq :waiting (desktop-avatar-state avatar)))
+             "an approval preempts the playing clip")
+            (observe :sequence 6)
+            (desktop-avatar-tests--check
+             (null (clip))
+             "restoring the idle base does not resume a preempted clip")
+            (observe :avatar :disconnected :connection :disconnected
+                     :sequence 7)
+            (observe :sequence 8)
+            (desktop-avatar-tests--check (eq :wake (clip))
+                                         "a reconnect plays wake")
+            (observe :avatar :error :sequence 9)
+            (desktop-avatar-tests--check
+             (and (null (clip)) (eq :error (desktop-avatar-state avatar)))
+             "an error preempts the playing clip"))
+       (desktop-avatar-destroy avatar)))
+   :reduced-motion-p nil)
+  nil)
+
+(-> test-desktop-avatar-stale-completion () null)
+(defun test-desktop-avatar-stale-completion ()
+  "A completion from an older reaction cannot end the newer one."
+  (desktop-avatar-tests--with-avatar
+   (lambda (avatar)
+     (unwind-protect
+          (progn
+            (desktop-avatar-set-state avatar :idle)
+            (desktop-avatar-play avatar :arrive)
+            (let ((first-generation
+                    (getf (desktop-avatar-reaction avatar) :generation)))
+              (desktop-avatar-play avatar :grin)
+              (desktop-avatar--complete-reaction avatar first-generation)
+              (desktop-avatar-tests--check
+               (eq :grin (getf (desktop-avatar-reaction avatar) :clip))
+               "a stale completion leaves the newer clip playing")
+              (desktop-avatar--complete-reaction
+               avatar (getf (desktop-avatar-reaction avatar) :generation))
+              (desktop-avatar-tests--check
+               (null (desktop-avatar-reaction avatar))
+               "the current completion ends the clip")))
+       (desktop-avatar-destroy avatar)))
+   :reduced-motion-p nil)
+  nil)
+
+(-> test-desktop-avatar-reaction-reduced-motion () null)
+(defun test-desktop-avatar-reaction-reduced-motion ()
+  "Reduced motion shows one static clip frame and schedules no timer."
+  (desktop-avatar-tests--with-avatar
+   (lambda (avatar)
+     (unwind-protect
+          (progn
+            (desktop-avatar-observe
+             avatar (desktop-avatar-tests--projection :sequence 2))
+            (desktop-avatar-tests--check
+             (eq :arrive (getf (desktop-avatar-reaction avatar) :clip))
+             "reduced motion still selects the arrive reaction")
+            (desktop-avatar-tests--check
+             (null (desktop-avatar-timer-id avatar))
+             "a reduced-motion reaction owns no timer")
+            (desktop-avatar-tests--check
+             (null (desktop-avatar--tick avatar))
+             "a reduced-motion tick neither advances nor reschedules")
+            (desktop-avatar-tests--check
+             (eql 0 (desktop-avatar-tick avatar))
+             "a reduced-motion reaction never advances the tick")
+            (desktop-avatar-observe
+             avatar (desktop-avatar-tests--projection :avatar :thinking
+                                                      :turn-p t :sequence 3))
+            (desktop-avatar-tests--check
+             (null (desktop-avatar-reaction avatar))
+             "a busy base drops the static reaction"))
+       (desktop-avatar-destroy avatar)))
+   :reduced-motion-p t)
+  (test-assert (desktop-avatar-tests--bytes-differ-p
+                (desktop-avatar-tests--render-bytes :idle 0)
+                (desktop-avatar-tests--render-clip-bytes :arrive 7)
+                256)
+               "a clip frame paints differently from the idle loop")
+  nil)
+
+(-> test-desktop-avatar-click-reaction () null)
+(defun test-desktop-avatar-click-reaction ()
+  "An avatar click plays grin and focuses the composer without submitting."
+  (let ((calls   (list nil))
+        (focused nil))
+    (test-call-with-function-replacements
+     (list
+      (list 'desktop-subscription-submit
+            (desktop-conversation-tests--record-submit calls))
+      (list 'desktop-conversation-view-focus-composer
+            (lambda (view)
+              (declare (ignore view))
+              (setf focused t))))
+     (lambda ()
+       (desktop-conversation-tests--with-view
+        (desktop-conversation-tests--subscription)
+        (lambda (view)
+          (let ((avatar (desktop-avatar-create :reduced-motion-p t)))
+            (unwind-protect
+                 (progn
+                   (desktop-avatar-set-state avatar :idle)
+                   (desktop-application--avatar-clicked avatar view)
+                   (desktop-conversation-tests--check
+                    (eq :grin (getf (desktop-avatar-reaction avatar) :clip))
+                    "an avatar click plays grin")
+                   (desktop-conversation-tests--check
+                    focused "an avatar click focuses the composer")
+                   (desktop-conversation-tests--check
+                    (null (first calls))
+                    "an avatar click never submits or queues input"))
+              (desktop-avatar-destroy avatar)))))))
+    nil))

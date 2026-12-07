@@ -1176,7 +1176,7 @@ reachable while jobs and settings remain on the activity page."
          view state :scroll-p at-end-p)
         (let ((avatar (desktop-conversation-view-avatar view)))
           (when avatar
-            (desktop-avatar-set-state avatar (getf state :avatar))))
+            (desktop-avatar-observe avatar state)))
         (let ((operations (desktop-conversation-view-operations-view view)))
           (when operations
             (desktop-operations-view--render operations)))

@@ -159,7 +159,8 @@
 (defun desktop-capri--load-clips ()
   "Load every bundled clip into a fresh table."
   (let ((clips (make-hash-table :test #'eql)))
-    (dolist (spec +desktop-capri-clip-specs+ clips)
+    (dolist (spec (append +desktop-capri-clip-specs+ +desktop-reaction-clip-specs+)
+                  clips)
       (destructuring-bind (key file frames cell-width cell-height fps) spec
         (setf (gethash key clips)
               (desktop-capri--load-clip
@@ -181,6 +182,22 @@
                           (desktop-capri-clip-fps clip))
                        1000)))
     (mod frame (desktop-capri-clip-frames clip))))
+
+(-> desktop-capri-reaction-frame (keyword integer) (option (integer 0 *)))
+(defun desktop-capri-reaction-frame (key ticks)
+  "Return KEY's frame TICKS after it began, or NIL once the clip has ended."
+  (let* ((clip  (gethash key (desktop-capri-clips)))
+         (frame (floor (* (max 0 ticks) +desktop-capri-tick-ms+
+                          (desktop-capri-clip-fps clip))
+                       1000)))
+    (and (< frame (desktop-capri-clip-frames clip))
+         frame)))
+
+(-> desktop-capri-clip-layer (keyword integer) desktop-capri-layer)
+(defun desktop-capri-clip-layer (key frame-index)
+  "Return the single layer showing KEY's FRAME-INDEX."
+  (%make-desktop-capri-layer :clip        (gethash key (desktop-capri-clips))
+                             :frame-index frame-index))
 
 (-> desktop-capri--layer (hash-table keyword integer) desktop-capri-layer)
 (defun desktop-capri--layer (clips key tick)
