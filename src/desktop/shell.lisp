@@ -552,9 +552,6 @@
                         :activity
                         :chat))))
     (desktop-shell--show-page shell :chat)
-    (when conversation-view
-      (setf (desktop-conversation-view-activity-function conversation-view)
-            (lambda () (desktop-shell--show-page shell :activity))))
     (desktop-shell--configure-companion widget)
     (when operations-view
       (desktop-operations-view--organize operations-view))

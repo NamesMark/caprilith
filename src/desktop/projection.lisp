@@ -49,6 +49,11 @@ sequence, so a late older update is ignored."
   (let* ((pending          (getf snapshot :pending-approval))
          (connection-state (or (getf snapshot :connection-state)
                                (if disconnected-p :disconnected :ready)))
+         (prior-avatar
+           (or (getf snapshot :avatar)
+               (and (consp (getf snapshot :channel-state))
+                    (desktop-projection--status-avatar
+                     (getf (rest (getf snapshot :channel-state)) :state)))))
          (avatar
            (cond
              (pending
@@ -79,7 +84,7 @@ sequence, so a late older update is ignored."
                   :connection-state       connection-state
                   :status                 nil
                   :avatar                 avatar
-                  :approval-return-avatar nil
+                  :approval-return-avatar (and pending prior-avatar)
                   :submission-ids         nil))))
 
 (-> desktop-projection-create () desktop-projection)

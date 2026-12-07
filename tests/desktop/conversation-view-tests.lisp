@@ -1929,14 +1929,9 @@ unfinished" :sequence 4))
                    :steps ((:id "step-1" :text "one" :status :done))))
            (desktop-conversation-view--render view)
            (desktop-conversation-tests--check
-            (and (equal "Plan complete" (gtk:label-text summary))
-                 (gtk:widget-visible-p
-                  (desktop-conversation-tests--part
-                   card "desktop-activity-open" "Button"))
-                 (not (gtk:widget-visible-p
-                       (desktop-conversation-tests--part
-                        card "desktop-activity-details" "Button"))))
-            "a completed plan offers Activity instead of staying expanded")
+            (and (eql 4 (desktop-conversation-tests--history-row-count view))
+                 (null (desktop-conversation-tests--card view 3)))
+            "a completed plan leaves the chat for Activity")
            (setf (desktop-subscription-plan subscription) '(:objective "" :steps nil))
            (desktop-conversation-view--render view)
            (desktop-conversation-tests--check
@@ -2092,7 +2087,7 @@ unfinished" :sequence 4))
              "decisions stay disabled until the reconnect snapshot arrives")
             (desktop-projection-reset
              projection
-             '(:sequence 9
+             '(:sequence 9 :avatar :acting
                :pending-approval (:id "approval-1" :title "Run"
                                   :options ((:value "allow" :description "Allow")))))
             (desktop-conversation-view--render view)
@@ -2109,8 +2104,8 @@ unfinished" :sequence 4))
              projection '(:approval-settled :id "approval-1" :sequence 10))
             (desktop-conversation-view--render view)
             (desktop-operations-tests--check
-             (eq :idle (getf (desktop-projection-state projection) :avatar))
-             "settlement leaves the waiting avatar"))))))
+             (eq :acting (getf (desktop-projection-state projection) :avatar))
+             "settlement restores the avatar the snapshot carried"))))))
     nil))
 
 (-> test-desktop-chat-activity-preserves-reading () null)
@@ -2309,3 +2304,106 @@ unfinished" :sequence 4))
                "replies from before a channel switch never reach the new channel"))))
         :worker-function (lambda (worker) (push worker (first pending))))))
     nil))
+
+(-> test-desktop-chat-rows-survive-reorder () null)
+(defun test-desktop-chat-rows-survive-reorder ()
+  "A new user turn moves the plan card without rebuilding messages, the stream or the card."
+  (let ((subscription
+          (desktop-conversation-tests--subscription
+           :snapshot
+           '(:entries ((:sequence 1 :kind :message :id "record:1" :role :user :text "q1")
+                       (:sequence 2 :kind :message :id "record:2" :role :assistant
+                        :text "a1"))))))
+    (setf (desktop-subscription-plan subscription)
+          '(:objective "Ship" :steps ((:id "a" :text "one" :status :doing))))
+    (desktop-conversation-tests--with-view
+     subscription
+     (lambda (view)
+       (let* ((projection (desktop-conversation-view-projection view))
+              (history    (desktop-conversation-view-history-list view))
+              (first-row  (gtk:list-box-get-row-at-index history 0))
+              (plan       (desktop-conversation-tests--card view 1))
+              (answer     (gtk:widget-first-child
+                           (gtk:list-box-get-row-at-index history 2))))
+         (desktop-conversation-tests--click
+          (desktop-conversation-tests--part plan "desktop-activity-details" "Button"))
+         (desktop-projection-apply projection (list :text :delta "stream" :sequence 3))
+         (desktop-conversation-view--render view)
+         (let ((stream (gtk:widget-first-child
+                        (gtk:list-box-get-row-at-index history 3))))
+           (desktop-projection-apply
+            projection
+            (list :record :record (list :message :seq 4 :time 104 :role :user
+                                        :content "q2")
+                  :sequence 4))
+           (desktop-conversation-view--render view)
+           (desktop-conversation-tests--check
+            (and (desktop-conversation-tests--card view 4)
+                 (desktop-conversation-tests--same-widget-p
+                  plan (desktop-conversation-tests--card view 4))
+                 (gtk:widget-visible-p
+                  (desktop-conversation-tests--part
+                   plan "desktop-activity-detail" "Label")))
+            "the plan card moves with its expansion intact")
+           (desktop-conversation-tests--check
+            (and (desktop-conversation-tests--same-widget-p
+                  first-row (gtk:list-box-get-row-at-index history 0))
+                 (desktop-conversation-tests--same-widget-p
+                  answer (gtk:widget-first-child
+                          (gtk:list-box-get-row-at-index history 1)))
+                 (desktop-conversation-tests--same-widget-p
+                  stream (gtk:widget-first-child
+                          (gtk:list-box-get-row-at-index history 2))))
+            "message rows and the active stream keep their widgets")))))
+    nil))
+
+(-> test-desktop-chat-live-job-completion-move () null)
+(defun test-desktop-chat-live-job-completion-move ()
+  "A live job card becomes its completion entry in place of a rebuild."
+  (let ((subscription
+          (desktop-conversation-tests--subscription
+           :snapshot
+           '(:entries ((:sequence 1 :kind :message :id "record:1" :role :user :text "q1")
+                       (:sequence 2 :kind :message :id "record:2" :role :assistant
+                        :text "a1"))
+             :jobs (:items ((:id "job-1" :state :running :role :tool)))))))
+    (desktop-conversation-tests--with-view
+     subscription
+     (lambda (view)
+       (let* ((history   (desktop-conversation-view-history-list view))
+              (first-row (gtk:list-box-get-row-at-index history 0))
+              (card      (desktop-conversation-tests--card view 1))
+              (answer    (gtk:widget-first-child
+                          (gtk:list-box-get-row-at-index history 2))))
+         (setf (gtk:editable-text
+                (desktop-conversation-tests--part
+                 card "desktop-activity-steer-input" "Entry"))
+               "draft")
+         (desktop-conversation-tests--click
+          (desktop-conversation-tests--part card "desktop-activity-cancel" "Button"))
+         (desktop-projection-apply
+          (desktop-conversation-view-projection view)
+          (list :record :record (list :message :seq 3 :time 103 :role :user
+                                      :job-completion '(:job-id "job-1" :outcome :success))
+                :sequence 3))
+         (desktop-conversation-view--render view)
+         (desktop-conversation-tests--check
+          (and (desktop-conversation-tests--same-widget-p
+                card (desktop-conversation-tests--card view 2))
+               (equal "draft"
+                      (gtk:editable-text
+                       (desktop-conversation-tests--part
+                        card "desktop-activity-steer-input" "Entry")))
+               (equal "Confirm cancel"
+                      (gtk:button-label
+                       (desktop-conversation-tests--part
+                        card "desktop-activity-cancel" "Button"))))
+          "the job card keeps its widget, steer text and armed cancel")
+         (desktop-conversation-tests--check
+          (and (desktop-conversation-tests--same-widget-p
+                first-row (gtk:list-box-get-row-at-index history 0))
+               (desktop-conversation-tests--same-widget-p
+                answer (gtk:widget-first-child
+                        (gtk:list-box-get-row-at-index history 1))))
+          "message rows keep their widgets when the job completes")))))
+  nil)

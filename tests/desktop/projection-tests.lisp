@@ -440,3 +440,23 @@
                         :disconnected)
                    "a disconnected connection maps to disconnected")))
   nil)
+
+(-> test-desktop-projection-snapshot-approval-return-avatar () null)
+(defun test-desktop-projection-snapshot-approval-return-avatar ()
+  "Settling an approval seen in a snapshot restores the avatar that snapshot knew."
+  (let ((projection (desktop-projection-create)))
+    (flet ((avatar ()
+             (getf (desktop-projection-state projection) :avatar)))
+      (desktop-projection-reset
+       projection '(:sequence 1 :avatar :acting :pending-approval (:id "a1")))
+      (test-assert (eq :waiting (avatar)) "a pending snapshot approval waits")
+      (desktop-projection-apply projection '(:approval-settled :id "a1" :sequence 2))
+      (test-assert (eq :acting (avatar)) "settlement restores the snapshot avatar")
+      (desktop-projection-reset
+       projection
+       '(:sequence 3 :channel-state (:world-terminal-status :state :active)
+         :pending-approval (:id "a2")))
+      (desktop-projection-apply projection '(:approval-settled :id "a2" :sequence 4))
+      (test-assert (eq :thinking (avatar))
+                   "settlement restores the avatar the channel state implies")))
+  nil)

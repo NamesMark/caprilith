@@ -14,6 +14,7 @@
     test-desktop-projection-orders-records
     test-desktop-projection-streams-text
     test-desktop-projection-approval-lifecycle
+    test-desktop-projection-snapshot-approval-return-avatar
     test-desktop-projection-rejects-malformed-event
     test-desktop-projection-reset-retains-client-snapshot
     test-desktop-projection-tracks-avatar
@@ -88,6 +89,8 @@
     test-desktop-chat-activity-preserves-reading
     test-desktop-chat-context-labels
     test-desktop-chat-live-job-event
+    test-desktop-chat-rows-survive-reorder
+    test-desktop-chat-live-job-completion-move
     test-desktop-chat-client-state-update
     test-desktop-chat-stale-native-read
     test-desktop-chat-approval-reconnect
@@ -108,7 +111,7 @@
     test-desktop-shell-composer-help
     test-desktop-shell-registry-teardown
     test-desktop-shell-approval-in-chat
-    test-desktop-shell-completed-plan-opens-activity
+    test-desktop-shell-completed-plan-in-activity
     test-desktop-shell-approval-scrolls-into-view
     test-desktop-capri-sprite-clips
     test-desktop-capri-frame-timing

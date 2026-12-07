@@ -2,6 +2,9 @@
 
 ;;;; -- Desktop Conversation View --
 
+;;; Defined by the operations view, which loads after this file.
+(declaim (special +desktop-operations-transcript-limit+))
+
 (defparameter +desktop-key-return+ #xFF0D
   "The GTK key value of the main Return key.")
 
@@ -168,8 +171,7 @@
   (history-rows nil)
   context-label
   (job-actions nil)
-  (refresh-signatures nil)
-  (activity-function nil))
+  (refresh-signatures nil))
 
 (-> desktop-conversation-view-attachment (desktop-conversation-view) (option list))
 (defun desktop-conversation-view-attachment (view)
@@ -374,21 +376,19 @@ the row, its Copy control and their focus survive."
 
 (-> desktop-chat-activity-card
     (list &key (:details-function function) (:steer-function function)
-          (:cancel-function function) (:activity-function function))
+          (:cancel-function function))
     (values t function &optional))
 (defun desktop-chat-activity-card
-    (item &key details-function steer-function cancel-function activity-function)
+    (item &key details-function steer-function cancel-function)
   "Build a collapsed activity card for ITEM, and a function applying an updated ITEM.
 
 DETAILS-FUNCTION receives the item and a function that shows fetched text.
 STEER-FUNCTION receives a job identifier and text. CANCEL-FUNCTION receives a
-job identifier and is called only after a second, confirming click.
-ACTIVITY-FUNCTION opens the Activity page for an item that asks for it."
+job identifier and is called only after a second, confirming click."
   (let ((card         (gtk:make-box :orientation gtk:+orientation-vertical+ :spacing 4))
         (header       (gtk:make-box :orientation gtk:+orientation-horizontal+ :spacing 8))
         (summary      (gtk:make-label :str ""))
         (toggle       (gtk:make-button :label "Details"))
-        (open-button  (gtk:make-button :label "Open Activity"))
         (body         (gtk:make-box :orientation gtk:+orientation-vertical+ :spacing 4))
         (detail       (gtk:make-label :str ""))
         (actions      (gtk:make-box :orientation gtk:+orientation-horizontal+ :spacing 6))
@@ -418,7 +418,6 @@ ACTIVITY-FUNCTION opens the Activity page for an item that asks for it."
                  (setf (gtk:label-text summary) label
                        (gtk:widget-tooltip-text summary) label
                        (gtk:widget-visible-p toggle) (not (null (or text job-id)))
-                       (gtk:widget-visible-p open-button) (not (null (getf current :open-activity-p)))
                        (gtk:button-label toggle) (if expanded-p "Hide" "Details")
                        (gtk:widget-visible-p body) expanded-p
                        (gtk:widget-visible-p detail) expanded-p
@@ -452,7 +451,6 @@ ACTIVITY-FUNCTION opens the Activity page for an item that asks for it."
       (setf (gtk:widget-name card) "desktop-activity-card"
             (gtk:widget-name summary) "desktop-activity-summary"
             (gtk:widget-name toggle) "desktop-activity-details"
-            (gtk:widget-name open-button) "desktop-activity-open"
             (gtk:widget-name detail) "desktop-activity-detail"
             (gtk:widget-name input) "desktop-activity-steer-input"
             (gtk:widget-name steer) "desktop-activity-steer"
@@ -471,7 +469,6 @@ ACTIVITY-FUNCTION opens the Activity page for an item that asks for it."
       (gtk:widget-add-css-class toggle "flat")
       (gtk:box-append header summary)
       (gtk:box-append header toggle)
-      (gtk:box-append header open-button)
       (gtk:box-append actions input)
       (gtk:box-append actions steer)
       (gtk:box-append actions cancel)
@@ -480,10 +477,6 @@ ACTIVITY-FUNCTION opens the Activity page for an item that asks for it."
       (gtk:box-append card header)
       (gtk:box-append card body)
       (gtk:connect toggle "clicked" (lambda (button) (declare (ignore button)) (toggle-details)))
-      (gtk:connect open-button "clicked"
-                   (lambda (button)
-                     (declare (ignore button))
-                     (when activity-function (funcall activity-function))))
       (gtk:connect steer "clicked" (lambda (button) (declare (ignore button)) (send-steer)))
       (gtk:connect cancel "clicked" (lambda (button) (declare (ignore button)) (request-cancel)))
       (refresh)
@@ -639,12 +632,33 @@ ACTIVITY-FUNCTION opens the Activity page for an item that asks for it."
     (progn (remhash view *desktop-chat-unread*) nil)))
 
 (defstruct (desktop-chat-history-row
-            (:constructor desktop-chat-history-row-create (key entry row update)))
-  "One entry's list-box row and the function that updates its message in place."
+            (:constructor desktop-chat-history-row-create (key entry widget row update)))
+  "One entry's widget, its current list-box row and the function that updates it in place."
   (key nil :read-only t)
   entry
-  (row nil :read-only t)
+  (widget nil :read-only t)
+  row
   (update nil :read-only t))
+
+(-> desktop-chat--increasing-subsequence (list) list)
+(defun desktop-chat--increasing-subsequence (positions)
+  "Return a longest strictly increasing subsequence of the integers in POSITIONS."
+  (let* ((vector   (coerce positions 'vector))
+         (count    (length vector))
+         (lengths  (make-array count :initial-element 1))
+         (before   (make-array count :initial-element nil))
+         (best     0))
+    (dotimes (index count)
+      (dotimes (earlier index)
+        (when (and (< (aref vector earlier) (aref vector index))
+                   (>= (aref lengths earlier) (aref lengths index)))
+          (setf (aref lengths index) (1+ (aref lengths earlier))
+                (aref before index)  earlier)))
+      (when (> (aref lengths index) (aref lengths best))
+        (setf best index)))
+    (loop for index = (and (plusp count) best) then (aref before index)
+          while index
+          collect (aref vector index))))
 
 (-> desktop-conversation-view--entry-key (list) string)
 (defun desktop-conversation-view--entry-key (entry)
@@ -678,18 +692,18 @@ ACTIVITY-FUNCTION opens the Activity page for an item that asks for it."
 
 (-> desktop-conversation-view--plan-item (t) (option list))
 (defun desktop-conversation-view--plan-item (plan)
-  "Return the bounded card item for PLAN, or NIL when it has no steps."
+  "Return the bounded card item for an unfinished PLAN, or NIL.
+
+A finished plan leaves the chat and stays inspectable in Activity."
   (let* ((steps (getf plan :steps))
          (done  (count :done steps :key (lambda (step) (getf step :status)))))
     (when steps
-      (if (= done (length steps))
-          (list :kind :plan-card :id +desktop-chat-plan-card-id+ :title "Plan"
-                :summary "complete" :open-activity-p t)
-          (list :kind    :plan-card
-                :id      +desktop-chat-plan-card-id+
-                :title   "Plan"
-                :summary (format nil "~D of ~D complete" done (length steps))
-                :detail  (desktop-chat-plan-text plan))))))
+      (unless (= done (length steps))
+        (list :kind    :plan-card
+              :id      +desktop-chat-plan-card-id+
+              :title   "Plan"
+              :summary (format nil "~D of ~D complete" done (length steps))
+              :detail  (desktop-chat-plan-text plan))))))
 
 (-> desktop-conversation-view--job-actions (desktop-conversation-view string) list)
 (defun desktop-conversation-view--job-actions (view job-id)
@@ -832,10 +846,6 @@ refusal makes ACTION available again; an acceptance keeps it spent."
           (lambda (operations settled)
             (desktop-operations-view-job-send
              operations job-id text :settled-function settled))))
-       :activity-function
-       (lambda ()
-         (when-let ((function (desktop-conversation-view-activity-function view)))
-           (funcall function)))
        :cancel-function
        (lambda (job-id)
          (desktop-conversation-view--act-on-job
@@ -958,7 +968,9 @@ carries every value, so the first render only records what it saw."
 (defun desktop-conversation-view--reconcile-rows (view entries)
   "Make VIEW's history rows match ENTRIES, building new rows and updating changed ones.
 
-Return whether any row was added, replaced or removed."
+A row that only changed place is detached and inserted again, never rebuilt, so
+its widgets keep their identity, focus and expansion. Return whether any row was
+added, moved, updated or removed."
   (let* ((history  (desktop-conversation-view-history-list view))
          (previous (desktop-conversation-view-history-rows view))
          (keys     (mapcar #'desktop-conversation-view--entry-key entries))
@@ -968,19 +980,22 @@ Return whether any row was added, replaced or removed."
                               :test #'equal))
                     previous))
          (changed-p (/= (length previous) (length kept)))
+         (stable   (desktop-chat--increasing-subsequence
+                    (loop for key in keys
+                          for position = (position key kept
+                                                   :key #'desktop-chat-history-row-key
+                                                   :test #'equal)
+                          when position
+                            collect position)))
+         (moved    (loop for record in kept
+                         for position from 0
+                         unless (member position stable)
+                           collect record))
          (current  nil))
-    (unless (equal (mapcar #'desktop-chat-history-row-key kept)
-                   (remove-if-not
-                    (lambda (key)
-                      (find key kept :key #'desktop-chat-history-row-key
-                                     :test #'equal))
-                    keys))
-      (gtk:list-box-remove-all history)
-      (setf kept      nil
-            previous  nil
-            changed-p t))
     (dolist (record previous)
-      (unless (member record kept)
+      (when (or (member record moved) (not (member record kept)))
+        (when (member record moved)
+          (setf (gtk:list-box-row-child (desktop-chat-history-row-row record)) nil))
         (gtk:list-box-remove history (desktop-chat-history-row-row record))))
     (loop for entry in entries
           for key in keys
@@ -994,15 +1009,21 @@ Return whether any row was added, replaced or removed."
                   (gtk:list-box-insert history widget index)
                   (setf changed-p t)
                   (push (desktop-chat-history-row-create
-                         key entry (gtk:list-box-get-row-at-index history index)
+                         key entry widget
+                         (gtk:list-box-get-row-at-index history index)
                          update)
                         current)))
-               ((equal entry (desktop-chat-history-row-entry record))
-                (push record current))
                (t
-                (funcall (desktop-chat-history-row-update record) entry)
-                (setf (desktop-chat-history-row-entry record) entry
-                      changed-p t)
+                (when (member record moved)
+                  (gtk:list-box-insert
+                   history (desktop-chat-history-row-widget record) index)
+                  (setf (desktop-chat-history-row-row record)
+                        (gtk:list-box-get-row-at-index history index)
+                        changed-p t))
+                (unless (equal entry (desktop-chat-history-row-entry record))
+                  (funcall (desktop-chat-history-row-update record) entry)
+                  (setf (desktop-chat-history-row-entry record) entry
+                        changed-p t))
                 (push record current))))
     (setf (desktop-conversation-view-history-rows view) (nreverse current))
     changed-p))
