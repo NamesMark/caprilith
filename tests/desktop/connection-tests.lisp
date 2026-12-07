@@ -671,3 +671,53 @@ removes mutable self tools."
                             :test #'equal)
                     "the ordinary desktop submit still records its identifier"))))
   nil)
+
+(-> test-desktop-subscription-reconnect-never-resubmits () null)
+(defun test-desktop-subscription-reconnect-never-resubmits ()
+  "A fresh-snapshot reconnect only reads snapshots, so a sent message is never sent again."
+  (client-protocol-tests--call
+   (lambda (application record)
+     (let* ((state        '(:world-terminal-status :state :idle
+                            :conversation-id "conversation"
+                            :conversation-title "Conversation"))
+            (previous     (desktop-connection-tests--connection record :sequence 10 :state state))
+            (fresh        (desktop-connection-tests--connection record :sequence 20
+                                                                 :record-sequence 7 :state state))
+            (subscription (desktop-subscription-create
+                           (application-configuration application) (desktop-projection-create)
+                           :identifier     (world-terminal--record-session-id (rest record))
+                           :sleep-function (lambda (delay) (declare (ignore delay)))))
+            (replies      (desktop-connection-tests--snapshot-replies state))
+            (commands     nil))
+       (setf (channel-subscription-connection subscription) previous
+             (channel-subscription-event-sequence subscription) 10)
+       (test-call-with-function-replacements
+        (list
+         (list 'world-terminal-client-connect
+               (lambda (&rest arguments)
+                 (declare (ignore arguments))
+                 fresh))
+         (list 'world-terminal-client-call
+               (lambda (connection command &rest arguments)
+                 (push command commands)
+                 (if (eq command :submit)
+                     (list :ok t :busy-p t)
+                     (apply replies connection command arguments)))))
+        (lambda ()
+          (desktop-subscription-submit subscription "queued once"
+                                       :submission-id "submission-once")
+          (channel-subscription-reconnect-unexpected subscription previous 10)))
+       (let ((issued (reverse commands)))
+         (test-assert (eql 1 (count :submit issued))
+                      "the message is submitted exactly once across the reconnect")
+         (test-assert (eq :submit (first issued))
+                      "the only submission precedes the reconnect")
+         (test-assert (and (rest issued)
+                           (subsetp (rest issued)
+                                    '(:conversation-history :approval-snapshot :client-state
+                                      :conversations :jobs :settings :models :plan)))
+                      "the reconnect reads fresh snapshots and sends no command"))
+       (test-assert (eq fresh (channel-subscription-connection subscription))
+                    "the fresh attachment is installed")
+       (desktop-subscription-close subscription))))
+  nil)

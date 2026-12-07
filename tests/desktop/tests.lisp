@@ -49,6 +49,7 @@
     test-desktop-subscription-expired-cursor-fresh-snapshot
     test-desktop-subscription-close-cancels-worker
     test-desktop-subscription-switch
+    test-desktop-subscription-reconnect-never-resubmits
     test-desktop-composer-enter-submits
     test-desktop-composer-send-button
     test-desktop-composer-busy-submission
@@ -113,6 +114,11 @@
     test-desktop-shell-approval-in-chat
     test-desktop-shell-completed-plan-in-activity
     test-desktop-shell-approval-scrolls-into-view
+    test-desktop-shell-readiness
+    test-desktop-shell-missing-world
+    test-desktop-shell-failure-recovery
+    test-desktop-shell-stalled-turn
+    test-desktop-shell-recovery-layout
     test-desktop-capri-sprite-clips
     test-desktop-capri-frame-timing
     test-desktop-capri-attribution

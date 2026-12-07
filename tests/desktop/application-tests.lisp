@@ -192,7 +192,7 @@
               (declare (ignore subscription))
               (push :install events)
               service))
-      (list 'desktop-conversation-view-select-channel
+      (list 'desktop-conversation-view--replace-channel
             (lambda (view channel)
               (declare (ignore view channel))
               (push :select events))))

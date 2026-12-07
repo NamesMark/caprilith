@@ -85,6 +85,7 @@ sequence, so a late older update is ignored."
                   :status                 nil
                   :avatar                 avatar
                   :approval-return-avatar (and pending prior-avatar)
+                  :credentials-rejected-p nil
                   :submission-ids         nil))))
 
 (-> desktop-projection-create () desktop-projection)
@@ -115,8 +116,8 @@ conversation metadata, :entries, :pending-approval, :jobs, :settings,
 
 The state carries the sequence cursor, metadata, :entries, :streaming-text,
 :turn-active-p, :pending-approval, :jobs, :settings, :models, :channel-state,
-:client-state, :conversations, :connection-state, :status, :avatar and
-:submission-ids."
+:client-state, :conversations, :connection-state, :status, :avatar,
+:credentials-rejected-p and :submission-ids."
   (with-lock-held ((desktop-projection-lock projection))
     (copy-tree (desktop-projection-contents projection))))
 
@@ -171,12 +172,27 @@ The state carries the sequence cursor, metadata, :entries, :streaming-text,
     (remf payload :record-sequence)
     payload))
 
+(-> desktop-projection--credentials-rejected-p (list) boolean)
+(defun desktop-projection--credentials-rejected-p (record)
+  "Return whether turn-aborted RECORD ended on an authentication error.
+
+The record names its condition class only as printed text, so the class is
+looked up without interning anything the world sent."
+  (let* ((type   (getf (rest record) :condition-type))
+         (name   (and (stringp type)
+                      (subseq type (1+ (or (position #\: type :from-end t) -1)))))
+         (symbol (and name (find-symbol name '#:autolith)))
+         (class  (and symbol (find-class symbol nil))))
+    (and class (subtypep class 'authentication-error) t)))
+
 (-> desktop-projection--apply-status (list t) list)
 (defun desktop-projection--apply-status (state status)
   "Apply one server STATUS to STATE and return STATE."
   (setf (getf state :status) status)
   (when (eq status :disconnected)
     (setf (getf state :connection-state) :disconnected))
+  (when (eq status :provider-request-completed)
+    (setf (getf state :credentials-rejected-p) nil))
   (let ((avatar (desktop-projection--status-avatar status)))
     (when avatar
       (setf (getf state :avatar) avatar)))
@@ -251,6 +267,9 @@ The row is named by the event SEQUENCE that began the stream."
     (setf (getf next :sequence) sequence)
     (case kind
       (:record
+       (when (eq (first (getf fields :record)) :turn-aborted)
+         (setf (getf next :credentials-rejected-p)
+               (desktop-projection--credentials-rejected-p (getf fields :record))))
        (when-let ((entry (application-client-conversation-history--record
                           (getf fields :record))))
          (let ((stream (desktop-projection--streaming-entry next)))

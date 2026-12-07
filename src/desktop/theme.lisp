@@ -288,6 +288,21 @@ button:hover { background-color: rgba(65, 77, 104, 0.76); }
 #desktop-operations-tabs tab:checked { background-color: rgba(135, 111, 226, 0.3); }
 
 
+#desktop-recovery {
+  background-color: rgba(36, 43, 61, 0.55);
+  border: 1px solid rgba(166, 177, 205, 0.18);
+  border-radius: 12px;
+  padding: 8px 10px;
+}
+#desktop-recovery.attention { border-color: rgba(255, 196, 122, 0.6); }
+#desktop-recovery:not(.attention) #desktop-recovery-message { color: #9BA7BD; }
+#desktop-recovery-command {
+  font-family: monospace;
+  background-color: rgba(20, 25, 39, 0.72);
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+
 #desktop-conversation-view.chat-focused {
   background-color: rgba(16, 19, 31, 0.90);
   border: 1px solid rgba(156, 140, 255, 0.20);

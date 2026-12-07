@@ -171,7 +171,13 @@
   (history-rows nil)
   context-label
   (job-actions nil)
-  (refresh-signatures nil))
+  (refresh-signatures nil)
+  recovery-update
+  (settings-function (constantly nil))
+  (world-retry nil)
+  (recovery-pending nil)
+  (progress nil)
+  (progress-watched-p nil))
 
 (-> desktop-conversation-view-attachment (desktop-conversation-view) (option list))
 (defun desktop-conversation-view-attachment (view)
@@ -299,13 +305,18 @@
   nil)
 
 (-> desktop-chat-copy-message
-    (t string &key (:write-function function) (:schedule-function function))
+    (t string &key (:write-function function) (:schedule-function function)
+       (:label string) (:tooltip string))
     boolean)
 (defun desktop-chat-copy-message
     (button text
      &key (write-function #'desktop-chat--write-clipboard)
-       (schedule-function #'gtk:timeout-add))
-  "Copy TEXT on an explicit click, showing transient success or failure feedback."
+       (schedule-function #'gtk:timeout-add)
+       (label "Copy")
+       (tooltip "Copy message text"))
+  "Copy TEXT on an explicit click, showing transient success or failure feedback.
+
+BUTTON shows LABEL and TOOLTIP again once the feedback ends."
   (block desktop-chat-copy-message
     (let ((button (desktop-widget-as button "Button")) (copied-p nil))
       (handler-case
@@ -313,17 +324,17 @@
             (funcall write-function button text)
             (setf copied-p t
                   (gtk:button-label button) "Copied"
-                  (gtk:widget-tooltip-text button) "Message copied"))
+                  (gtk:widget-tooltip-text button) "Copied to the clipboard"))
         (error nil
                (setf (gtk:button-label button) "Retry copy"
                      (gtk:widget-tooltip-text button)
-                     "Clipboard unavailable. Select the message text to copy it.")))
+                     "Clipboard unavailable. Select the text to copy it.")))
       (handler-case
           (funcall schedule-function 2000
                    (lambda ()
                      (handler-case
-                         (setf (gtk:button-label button) "Copy"
-                               (gtk:widget-tooltip-text button) "Copy message text")
+                         (setf (gtk:button-label button) label
+                               (gtk:widget-tooltip-text button) tooltip)
                        (error nil nil))
                      nil))
         (error nil nil))
@@ -481,6 +492,161 @@ job identifier and is called only after a second, confirming click."
       (gtk:connect cancel "clicked" (lambda (button) (declare (ignore button)) (request-cancel)))
       (refresh)
       (values card (lambda (next) (setf current next) (refresh))))))
+
+;;; One recovery note at a time sits above the composer. It names the next
+;;; action for the most urgent of a missing world, a lost transport, rejected
+;;; credentials, a silent turn and provider setup, and never repeats the raw
+;;; failure, which can carry provider details.
+
+(defparameter +desktop-world-command+ "autolith"
+  "The command that starts the Autolith world the desktop attaches to.")
+
+(defparameter +desktop-chat-unverified-text+
+  "Credentials stored. The next message will verify them."
+  "The note for stored credentials that no message has verified recently.")
+
+(defparameter +desktop-chat-stall-seconds+ 30
+  "How long a busy turn may pass without a channel event before it counts as stalled.")
+
+(defparameter +desktop-chat-stall-limit-seconds+ 3600
+  "The longest silence shown exactly; a longer one reads as over an hour.")
+
+(defparameter +desktop-chat-progress-interval-ms+ 1000
+  "How often a busy turn's silence is measured again.")
+
+(defparameter +desktop-chat-recovery-buttons+
+  '((:copy-command "Copy command" "Copy the command that starts Autolith")
+    (:retry "Retry" "Look for a running Autolith world again")
+    (:settings "Model settings" "Choose the model and provider")
+    (:console "Open setup console" "Sign in to the provider in a terminal")
+    (:cancel "Cancel turn" "Stop the running turn")
+    (:reconnect "Reconnect" "Attach to this channel again from a fresh snapshot"))
+  "Each recovery action with its button label and tooltip, in button order.")
+
+(-> desktop-chat--seconds () integer)
+(defun desktop-chat--seconds ()
+  "Return the monotonic clock in whole seconds."
+  (floor (get-internal-real-time) internal-time-units-per-second))
+
+(-> desktop-chat-elapsed-text ((integer 0)) string)
+(defun desktop-chat-elapsed-text (seconds)
+  "Return SECONDS as a short duration, bounded at over an hour."
+  (multiple-value-bind (minutes remainder) (floor seconds 60)
+    (cond
+      ((>= seconds +desktop-chat-stall-limit-seconds+)
+       "over an hour")
+      ((zerop minutes)
+       (format nil "~Ds" remainder))
+      (t
+       (format nil "~Dm ~2,'0Ds" minutes remainder)))))
+
+(-> desktop-chat--selected-model (list) (values (option string) (option string) &optional))
+(defun desktop-chat--selected-model (state)
+  "Return STATE's selected model and the provider of the only advertised model with its ID."
+  (let* ((model   (getf (getf state :client-state) :model))
+         (matches (remove-if-not (lambda (item) (equal model (getf item :id)))
+                                 (desktop-operations-view--model-items state)))
+         (limit   *application-client-conversation-history-title-limit*))
+    (when (non-empty-string-p model)
+      (values (bounded-string model :limit limit)
+              (and (= 1 (length matches))
+                   (non-empty-string-p (getf (first matches) :provider))
+                   (bounded-string (getf (first matches) :provider) :limit limit))))))
+
+(-> desktop-chat--setup-text (list) string)
+(defun desktop-chat--setup-text (state)
+  "Return the setup step STATE's selected model still needs."
+  (multiple-value-bind (model provider) (desktop-chat--selected-model state)
+    (cond
+      ((null model)
+       "Choose a model in Model settings to start chatting.")
+      ((null provider)
+       (format nil "Add credentials for the provider of ~A in the setup console." model))
+      (t
+       (format nil "Add ~A credentials to use ~A. Sign in from the setup console."
+               provider model)))))
+
+(-> desktop-chat-recovery
+    (list &key (:world-missing-p boolean) (:silent-seconds (option integer)))
+    (option list))
+(defun desktop-chat-recovery (state &key world-missing-p silent-seconds)
+  "Return the one recovery note STATE calls for, or NIL.
+
+The note carries :TEXT, :ACTIONS, :COMMAND-P and :ATTENTION-P. SILENT-SECONDS
+is how long a busy turn has gone without a channel event."
+  (let ((readiness (getf (getf (getf state :client-state) :provider-readiness) :status)))
+    (cond
+      (world-missing-p
+       (list :text        "Caprilith attaches to a running Autolith world. Start one in a terminal, then retry."
+             :actions     '(:copy-command :retry)
+             :command-p   t
+             :attention-p t))
+      ((and (eq (getf state :connection-state) :disconnected)
+            (non-empty-string-p (getf state :channel-id)))
+       (list :text        "The connection to the world was lost. Your draft is kept."
+             :actions     '(:reconnect)
+             :attention-p t))
+      ((getf state :credentials-rejected-p)
+       (list :text        (format nil "The provider rejected the credentials for ~A. Update them in the setup console."
+                                  (or (desktop-chat--selected-model state)
+                                      "the selected model"))
+             :actions     '(:settings :console)
+             :attention-p t))
+      ((and silent-seconds (>= silent-seconds +desktop-chat-stall-seconds+))
+       (list :text        (format nil "No update for ~A. Cancel the turn or reconnect."
+                                  (desktop-chat-elapsed-text silent-seconds))
+             :actions     '(:cancel :reconnect)
+             :attention-p t))
+      ((eq readiness :setup-needed)
+       (list :text        (desktop-chat--setup-text state)
+             :actions     '(:settings :console)
+             :attention-p t))
+      ((eq readiness :stored-unverified)
+       (list :text +desktop-chat-unverified-text+)))))
+
+(-> desktop-chat-recovery-panel (list) (values t function &optional))
+(defun desktop-chat-recovery-panel (handlers)
+  "Build the hidden recovery panel and a function that shows a note and its pending actions.
+
+HANDLERS maps each action to the function its button calls with the button.
+A pending action stays visible but cannot be repeated."
+  (let ((panel   (gtk:make-box :orientation gtk:+orientation-vertical+ :spacing 6))
+        (message (gtk:make-label :str ""))
+        (command (gtk:make-label :str +desktop-world-command+))
+        (row     (gtk:make-box :orientation gtk:+orientation-horizontal+ :spacing 6))
+        (buttons nil))
+    (setf (gtk:widget-name panel) "desktop-recovery"
+          (gtk:widget-name message) "desktop-recovery-message"
+          (gtk:widget-name command) "desktop-recovery-command"
+          (gtk:label-wrap-p message) t
+          (gtk:label-xalign message) 0.0
+          (gtk:label-selectable-p command) t
+          (gtk:widget-valign command) gtk:+align-center+
+          (gtk:widget-visible-p panel) nil)
+    (gtk:box-append row command)
+    (loop for (action label tooltip) in +desktop-chat-recovery-buttons+
+          do (let ((button  (gtk:make-button :label label))
+                   (handler (getf handlers action)))
+               (setf (gtk:widget-name button) (format nil "desktop-recovery-~(~A~)" action)
+                     (gtk:widget-tooltip-text button) tooltip)
+               (gtk:connect button "clicked" (lambda (clicked) (funcall handler clicked)))
+               (gtk:box-append row button)
+               (push (cons action button) buttons)))
+    (gtk:box-append panel message)
+    (gtk:box-append panel row)
+    (values panel
+            (lambda (note pending)
+              (setf (gtk:widget-visible-p panel) (not (null note))
+                    (gtk:label-text message) (or (getf note :text) "")
+                    (gtk:widget-visible-p command) (not (null (getf note :command-p))))
+              (if (getf note :attention-p)
+                  (gtk:widget-add-css-class panel "attention")
+                  (gtk:widget-remove-css-class panel "attention"))
+              (loop for (action . button) in buttons
+                    do (setf (gtk:widget-visible-p button)
+                             (not (null (member action (getf note :actions))))
+                             (gtk:widget-sensitive-p button)
+                             (not (member action pending))))))))
 
 (-> desktop-chat-focus-shortcut-p (t t) boolean)
 (defun desktop-chat-focus-shortcut-p (key-value modifiers)
@@ -964,6 +1130,149 @@ carries every value, so the first render only records what it saw."
           (gtk:widget-visible-p label) (plusp (length text))))
   nil)
 
+(-> desktop-conversation-view--render-recovery (desktop-conversation-view list) null)
+(defun desktop-conversation-view--render-recovery (view state)
+  "Show the recovery note STATE and VIEW's attachment and turn progress call for."
+  (let ((progress (desktop-conversation-view-progress view)))
+    (funcall (desktop-conversation-view-recovery-update view)
+             (desktop-chat-recovery
+              state
+              :world-missing-p (not (null (desktop-conversation-view-world-retry view)))
+              :silent-seconds  (and progress (- (desktop-chat--seconds) (rest progress))))
+             (desktop-conversation-view-recovery-pending view)))
+  nil)
+
+(-> desktop-conversation-view--watch-progress (desktop-conversation-view) null)
+(defun desktop-conversation-view--watch-progress (view)
+  "Measure VIEW's busy turn again every second while it is shown.
+
+A stalled turn produces no event that would render it, so only this watcher
+can reveal the stall."
+  (let ((widget (desktop-conversation-view-widget view)))
+    (unless (or (desktop-conversation-view-progress-watched-p view)
+                (not (gtk:widget-mapped-p widget)))
+      (setf (desktop-conversation-view-progress-watched-p view) t)
+      (gtk:timeout-add
+       +desktop-chat-progress-interval-ms+
+       (lambda ()
+         (let ((watching-p (and (gtk:widget-mapped-p widget)
+                                (desktop-conversation-view-progress view)
+                                t)))
+           (setf (desktop-conversation-view-progress-watched-p view) watching-p)
+           (when watching-p
+             (desktop-conversation-view--render-recovery
+              view (desktop-projection-state (desktop-conversation-view-projection view))))
+           watching-p)))))
+  nil)
+
+(-> desktop-conversation-view--note-progress (desktop-conversation-view list) null)
+(defun desktop-conversation-view--note-progress (view state)
+  "Remember when STATE's busy turn last produced a channel event.
+
+Any event counts as progress because the world publishes no separate
+heartbeat. A turn waiting on an approval is waiting on the user, not stalled."
+  (let ((sequence (getf state :sequence)))
+    (cond
+      ((not (and (eq (getf state :connection-state) :ready)
+                 (desktop-conversation-view--busy-p state)
+                 (null (getf state :pending-approval))))
+       (setf (desktop-conversation-view-progress view) nil
+             (desktop-conversation-view-recovery-pending view)
+             (remove :cancel (desktop-conversation-view-recovery-pending view))))
+      ((not (eql sequence (first (desktop-conversation-view-progress view))))
+       (setf (desktop-conversation-view-progress view)
+             (cons sequence (desktop-chat--seconds)))
+       (desktop-conversation-view--watch-progress view))))
+  nil)
+
+(-> desktop-conversation-view-show-missing-world (desktop-conversation-view function) null)
+(defun desktop-conversation-view-show-missing-world (view retry)
+  "Show that no world is running and offer RETRY as one explicit attachment attempt."
+  (setf (desktop-conversation-view-world-retry view) retry
+        (desktop-conversation-view-recovery-pending view)
+        (remove :retry (desktop-conversation-view-recovery-pending view)))
+  (desktop-conversation-view--render view)
+  nil)
+
+(-> desktop-conversation-view--retry-world (desktop-conversation-view) null)
+(defun desktop-conversation-view--retry-world (view)
+  "Look for the world once more, ignoring clicks until that attempt ends."
+  (unless (member :retry (desktop-conversation-view-recovery-pending view))
+    (push :retry (desktop-conversation-view-recovery-pending view))
+    (desktop-conversation-view--render view)
+    (funcall (desktop-conversation-view-world-retry view)))
+  nil)
+
+(-> desktop-conversation-view-open-console (desktop-conversation-view) null)
+(defun desktop-conversation-view-open-console (view)
+  "Open VIEW's channel in the Full console, where provider sign-in happens."
+  (desktop-conversation-view--post-worker
+   view
+   (lambda ()
+     (handler-case
+         (desktop-capabilities-console-open view)
+       (error ()
+         (desktop-conversation-view--post-main
+          view
+          (lambda ()
+            (desktop-conversation-view--set-status
+             view "The setup console could not open.")))))))
+  nil)
+
+(-> desktop-conversation-view-cancel-turn (desktop-conversation-view) null)
+(defun desktop-conversation-view-cancel-turn (view)
+  "Ask the world once to cancel VIEW's running turn, leaving every other control available."
+  (let ((subscription (desktop-conversation-view-subscription view)))
+    (unless (member :cancel (desktop-conversation-view-recovery-pending view))
+      (push :cancel (desktop-conversation-view-recovery-pending view))
+      (desktop-conversation-view--post-worker
+       view
+       (lambda ()
+         (let ((accepted-p (handler-case
+                               (getf (desktop-subscription-call subscription :cancel)
+                                     :accepted-p)
+                             (error ()
+                               nil))))
+           (desktop-conversation-view--post-main
+            view
+            (lambda ()
+              (unless accepted-p
+                (setf (desktop-conversation-view-recovery-pending view)
+                      (remove :cancel (desktop-conversation-view-recovery-pending view))))
+              (desktop-conversation-view--render view)
+              (unless accepted-p
+                (desktop-conversation-view--set-status
+                 view "The turn did not stop. Try again or reconnect.")))))))
+      (desktop-conversation-view--render view)))
+  nil)
+
+(-> desktop-conversation-view-reconnect (desktop-conversation-view) null)
+(defun desktop-conversation-view-reconnect (view)
+  "Attach VIEW's channel again from a fresh snapshot, one attempt at a time.
+
+The draft, attachment and in-flight submission belong to the view, so they
+survive, and nothing already sent or queued is sent again."
+  (let ((channel-id (channel-subscription-identifier
+                     (desktop-conversation-view-subscription view))))
+    (unless (member :reconnect (desktop-conversation-view-recovery-pending view))
+      (push :reconnect (desktop-conversation-view-recovery-pending view))
+      (desktop-conversation-view--post-worker
+       view
+       (lambda ()
+         (handler-case
+             (desktop-conversation-view--replace-channel view channel-id)
+           (error ()
+             (desktop-conversation-view--post-main
+              view
+              (lambda ()
+                (setf (desktop-conversation-view-recovery-pending view)
+                      (remove :reconnect (desktop-conversation-view-recovery-pending view)))
+                (desktop-conversation-view--render view)
+                (desktop-conversation-view--set-status
+                 view "The world could not be reached. Try again.")))))))
+      (desktop-conversation-view--render view)))
+  nil)
+
 (-> desktop-conversation-view--reconcile-rows (desktop-conversation-view list) boolean)
 (defun desktop-conversation-view--reconcile-rows (view entries)
   "Make VIEW's history rows match ENTRIES, building new rows and updating changed ones.
@@ -1172,6 +1481,8 @@ reachable while jobs and settings remain on the activity page."
         (desktop-conversation-view--render-channels view state)
         (desktop-conversation-view--refresh-native view state)
         (desktop-conversation-view--render-context view state)
+        (desktop-conversation-view--note-progress view state)
+        (desktop-conversation-view--render-recovery view state)
         (desktop-conversation-view--render-messages
          view state :scroll-p at-end-p)
         (let ((avatar (desktop-conversation-view-avatar view)))
@@ -1471,7 +1782,10 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
         (desktop-conversation-view-scroll-handler view) nil
         (desktop-conversation-view-history-rows view) nil
         (desktop-conversation-view-job-actions view) nil
-        (desktop-conversation-view-refresh-signatures view) nil)
+        (desktop-conversation-view-refresh-signatures view) nil
+        (desktop-conversation-view-world-retry view) nil
+        (desktop-conversation-view-recovery-pending view) nil
+        (desktop-conversation-view-progress view) nil)
   (gtk:list-box-remove-all (desktop-conversation-view-history-list view))
   (let ((operations (desktop-conversation-view-operations-view view)))
     (when operations
@@ -1732,6 +2046,36 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
                  :attachment-preview       attachment-image
                  :attachment-label         attachment-label
                  :remove-attachment-button remove-button)))
+      (multiple-value-bind (recovery update)
+          (desktop-chat-recovery-panel
+           (list :copy-command
+                 (lambda (button)
+                   (desktop-chat-copy-message
+                    button +desktop-world-command+
+                    :label   "Copy command"
+                    :tooltip "Copy the command that starts Autolith"))
+                 :retry
+                 (lambda (button)
+                   (declare (ignore button))
+                   (desktop-conversation-view--retry-world view))
+                 :settings
+                 (lambda (button)
+                   (declare (ignore button))
+                   (funcall (desktop-conversation-view-settings-function view)))
+                 :console
+                 (lambda (button)
+                   (declare (ignore button))
+                   (desktop-conversation-view-open-console view))
+                 :cancel
+                 (lambda (button)
+                   (declare (ignore button))
+                   (desktop-conversation-view-cancel-turn view))
+                 :reconnect
+                 (lambda (button)
+                   (declare (ignore button))
+                   (desktop-conversation-view-reconnect view))))
+        (gtk:box-insert-child-after main recovery attachment-box)
+        (setf (desktop-conversation-view-recovery-update view) update))
       (gtk:connect channel-list "row-activated"
                    (lambda (list-box row)
                      (declare (ignore list-box))

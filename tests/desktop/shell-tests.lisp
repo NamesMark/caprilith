@@ -971,3 +971,701 @@ windows immediately; a deferred test closes them from its own later callback."
                            *desktop-shell-registry*))
             "a pre-existing capabilities button does not strand the registry entry"))))))
   nil)
+
+(defparameter +desktop-shell-tests-recovery-actions+
+  '(:copy-command :retry :settings :console :cancel :reconnect)
+  "Every recovery action in button order.")
+
+(-> desktop-shell-tests--recovery-button (t keyword) t)
+(defun desktop-shell-tests--recovery-button (widget action)
+  "Return WIDGET's recovery button for ACTION."
+  (desktop-widget-as
+   (desktop-widget-find-by-name widget (format nil "desktop-recovery-~(~A~)" action))
+   "Button"))
+
+(-> desktop-shell-tests--recovery-actions (t) list)
+(defun desktop-shell-tests--recovery-actions (widget)
+  "Return the recovery actions WIDGET currently shows, in button order."
+  (loop for action in +desktop-shell-tests-recovery-actions+
+        for button = (desktop-shell-tests--recovery-button widget action)
+        when (and button (gtk:widget-is-visible-p button))
+          collect action))
+
+(-> desktop-shell-tests--recovery-text (t) string)
+(defun desktop-shell-tests--recovery-text (widget)
+  "Return the recovery note WIDGET shows, or an empty string when none is visible."
+  (let ((label (desktop-widget-find-by-name widget "desktop-recovery-message")))
+    (or (and label
+             (gtk:widget-is-visible-p label)
+             (gtk:label-text (desktop-widget-as label "Label")))
+        "")))
+
+(-> desktop-shell-tests--readiness-snapshot
+    (keyword &key (:model string) (:connection-state keyword)) list)
+(defun desktop-shell-tests--readiness-snapshot
+    (status &key (model "deep-think") (connection-state :ready))
+  "Return a snapshot of channel shell-test whose selected MODEL reports readiness STATUS."
+  (list :connection-state connection-state
+        :channel-id       "shell-test"
+        :client-state     (list :model              model
+                                :provider-readiness (list :status status
+                                                          :reason "server reason"))
+        :models           (list :items
+                                (list (list :id "deep-think" :provider "acme")
+                                      (list :id "other" :provider "zenith")))))
+
+(-> test-desktop-shell-readiness () null)
+(defun test-desktop-shell-readiness ()
+  "Provider readiness names its next action in chat independently of the transport status."
+  (let ((subscription
+          (desktop-shell-tests--subscription
+           :snapshot (desktop-shell-tests--readiness-snapshot :setup-needed)))
+        (consoles   nil)
+        (launched-p nil))
+    (let ((*world-startup-launch-function*
+            (lambda (&rest arguments)
+              (declare (ignore arguments))
+              (setf launched-p t)
+              nil)))
+      (test-call-with-function-replacements
+       (list
+        (list 'desktop-capabilities-console-open
+              (lambda (view &rest arguments)
+                (declare (ignore arguments))
+                (push view consoles)
+                t)))
+       (lambda ()
+         (desktop-shell-tests--with-shell
+          subscription
+          (lambda (shell)
+            (let* ((widget       (desktop-shell-widget shell))
+                   (conversation (desktop-shell-conversation-view shell))
+                   (projection   (desktop-conversation-view-projection conversation))
+                   (status       (desktop-conversation-view-status-label conversation))
+                   (panel        (desktop-widget-find-by-name widget "desktop-recovery"))
+                   (notebook     (desktop-widget-as
+                                  (desktop-widget-find-by-name
+                                   widget "desktop-operations-tabs")
+                                  "Notebook")))
+              (labels ((show (snapshot)
+                         (desktop-projection-reset projection (list* :sequence 0 snapshot))
+                         (desktop-conversation-view--render conversation))
+
+                       (text ()
+                         (desktop-shell-tests--recovery-text widget))
+
+                       (actions ()
+                         (desktop-shell-tests--recovery-actions widget))
+
+                       (click (action)
+                         (desktop-shell-tests--click
+                          (desktop-shell-tests--recovery-button widget action))))
+                (desktop-shell-tests--check
+                 (and (search "acme" (text)) (search "deep-think" (text)))
+                 "setup-needed names the selected provider and model")
+                (desktop-shell-tests--check
+                 (equal '(:settings :console) (actions))
+                 "setup-needed offers Model settings and Open setup console")
+                (desktop-shell-tests--check
+                 (and panel (desktop-shell-tests--has-css-class panel "attention"))
+                 "setup-needed asks for attention")
+                (desktop-shell-tests--check
+                 (equal "Ready" (gtk:label-label status))
+                 "the transport status stays Ready beside the provider action")
+                (when (member :settings (actions))
+                  (click :settings))
+                (desktop-shell-tests--check
+                 (and (eq :activity (desktop-shell-page shell))
+                      notebook
+                      (eql 1 (gtk:notebook-current-page notebook)))
+                 "Model settings opens the Activity Models page")
+                (desktop-shell-show-page shell :chat)
+                (when (member :console (actions))
+                  (click :console))
+                (desktop-shell-tests--check
+                 (equal (list conversation) consoles)
+                 "Open setup console reuses the Full console operation once")
+                (show (desktop-shell-tests--readiness-snapshot :setup-needed :model ""))
+                (desktop-shell-tests--check
+                 (and (search "Model settings" (text)) (not (search "acme" (text))))
+                 "setup-needed without a model asks for one in Model settings")
+                (show (desktop-shell-tests--readiness-snapshot :stored-unverified))
+                (desktop-shell-tests--check
+                 (equal "Credentials stored. The next message will verify them." (text))
+                 "stored credentials show the exact unverified note")
+                (desktop-shell-tests--check
+                 (and panel
+                      (null (actions))
+                      (not (desktop-shell-tests--has-css-class panel "attention")))
+                 "the unverified note is neither an error nor an action")
+                (show (desktop-shell-tests--readiness-snapshot :verified))
+                (desktop-shell-tests--check
+                 (and panel (equal "" (text)) (not (gtk:widget-is-visible-p panel)))
+                 "verified credentials need no note")
+                (show (desktop-shell-tests--readiness-snapshot
+                       :stored-unverified :connection-state :disconnected))
+                (desktop-shell-tests--check
+                 (equal '(:reconnect) (actions))
+                 "a lost transport offers Reconnect before provider setup")
+                (desktop-shell-tests--check
+                 (equal "Offline, draft kept" (gtk:label-label status))
+                 "the transport status reports the lost connection"))))))))
+    (test-assert (not launched-p) "no readiness state starts a world"))
+  nil)
+
+(-> test-desktop-shell-missing-world () null)
+(defun test-desktop-shell-missing-world ()
+  "A missing world shows the autolith command, copies it, and retries attachment once per click."
+  (with-test-configuration (configuration)
+    (let ((subscription (desktop-subscription-create
+                         configuration (desktop-projection-create) :identifier ""))
+          (replacement  (desktop-shell-tests--subscription
+                         :snapshot '(:connection-state :ready :channel-id "found")))
+          (open-channel (symbol-function 'desktop-application--open-channel))
+          (world-p      nil)
+          (switch-fails t)
+          (opens        0)
+          (writes       nil)
+          (resets       nil)
+          (submits      0)
+          (consoles     0)
+          (tasks        nil)
+          (launched-p   nil))
+      (let ((*world-startup-launch-function*
+              (lambda (&rest arguments)
+                (declare (ignore arguments))
+                (setf launched-p t)
+                nil)))
+        (test-call-with-function-replacements
+         (list
+          (list 'world-client-entry
+                (lambda (candidate)
+                  (declare (ignore candidate))
+                  nil))
+          (list 'desktop-application--open-channel
+                (lambda (candidate)
+                  (incf opens)
+                  (if world-p
+                      "found"
+                      (funcall open-channel candidate))))
+          (list 'desktop-subscription-switch
+                (lambda (old channel-id projection)
+                  (declare (ignore old channel-id projection))
+                  (when switch-fails
+                    (error 'world-terminal-error
+                           :message   "The channel is unavailable."
+                           :operation ':client))
+                  replacement))
+          (list 'desktop-chat--write-clipboard
+                (lambda (button text)
+                  (declare (ignore button))
+                  (push text writes)
+                  nil))
+          (list 'desktop-subscription-submit
+                (lambda (&rest arguments)
+                  (declare (ignore arguments))
+                  (incf submits)
+                  "unexpected"))
+          (list 'desktop-capabilities-console-open
+                (lambda (&rest arguments)
+                  (declare (ignore arguments))
+                  (incf consoles)
+                  t)))
+         (lambda ()
+           (desktop-shell-tests--with-shell
+            subscription
+            (lambda (shell)
+              (let* ((widget       (desktop-shell-widget shell))
+                     (conversation (desktop-shell-conversation-view shell))
+                     (buffer       (desktop-conversation-view-composer-buffer conversation))
+                     (command      (desktop-widget-find-by-name
+                                    widget "desktop-recovery-command"))
+                     (copy         (desktop-shell-tests--recovery-button
+                                    widget :copy-command))
+                     (retry        (desktop-shell-tests--recovery-button widget :retry)))
+                (flet ((drain ()
+                         (desktop-main-loop-dispatcher-drain
+                          (desktop-conversation-view-dispatcher conversation))))
+                  (setf (gtk:text-buffer-text buffer) "draft while offline")
+                  (desktop-application--attach conversation configuration nil)
+                  (drain)
+                  (desktop-shell-tests--check
+                   (equal '(:copy-command :retry)
+                          (desktop-shell-tests--recovery-actions widget))
+                   "a missing world offers Copy command and Retry")
+                  (desktop-shell-tests--check
+                   (search "Autolith world" (desktop-shell-tests--recovery-text widget))
+                   "the missing-world note says Caprilith attaches to an Autolith world")
+                  (desktop-shell-tests--check
+                   (and command
+                        (gtk:widget-is-visible-p command)
+                        (equal "autolith"
+                               (gtk:label-text (desktop-widget-as command "Label"))))
+                   "the missing-world note shows the exact autolith command")
+                  (when copy
+                    (test-call-with-function-replacements
+                     (list
+                      (list 'gtk:timeout-add
+                            (lambda (milliseconds function)
+                              (declare (ignore milliseconds))
+                              (push function resets)
+                              0)))
+                     (lambda ()
+                       (desktop-shell-tests--click copy)))
+                    (desktop-shell-tests--check
+                     (equal '("autolith") writes)
+                     "Copy command copies exactly autolith")
+                    (desktop-shell-tests--check
+                     (equal "Copied" (desktop-shell-tests--button-label copy))
+                     "Copy command confirms the copy")
+                    (when resets
+                      (funcall (first resets)))
+                    (desktop-shell-tests--check
+                     (equal "Copy command" (desktop-shell-tests--button-label copy))
+                     "Copy command restores its own label"))
+                  (setf (desktop-conversation-view-worker-function conversation)
+                        (lambda (function) (push function tasks)))
+                  (when retry
+                    (desktop-shell-tests--click retry)
+                    (desktop-shell-tests--click retry)
+                    (desktop-shell-tests--check
+                     (eql 1 (length tasks))
+                     "repeated Retry clicks schedule one connection attempt")
+                    (desktop-shell-tests--check
+                     (not (gtk:widget-sensitive-p retry))
+                     "Retry waits for its attempt")
+                    (when tasks
+                      (funcall (pop tasks)))
+                    (drain)
+                    (desktop-shell-tests--check
+                     (eql 2 opens)
+                     "Retry made exactly one more attachment attempt")
+                    (desktop-shell-tests--check
+                     (and (equal '(:copy-command :retry)
+                                 (desktop-shell-tests--recovery-actions widget))
+                          (gtk:widget-sensitive-p retry))
+                     "a failed Retry offers the missing-world note again")
+                    (setf world-p t)
+                    (desktop-shell-tests--click retry)
+                    (when tasks
+                      (funcall (pop tasks)))
+                    (drain)
+                    (desktop-shell-tests--check
+                     (and (eql 3 opens)
+                          (equal '(:copy-command :retry)
+                                 (desktop-shell-tests--recovery-actions widget))
+                          (gtk:widget-sensitive-p retry)
+                          (equal "The channel is unavailable."
+                                 (gtk:label-label
+                                  (desktop-conversation-view-status-label conversation))))
+                     "a world whose channel cannot attach still offers Retry")
+                    (setf switch-fails nil)
+                    (desktop-shell-tests--click retry)
+                    (when tasks
+                      (funcall (pop tasks)))
+                    (drain)
+                    (desktop-shell-tests--check
+                     (and (eql 4 opens)
+                          (eq replacement (desktop-conversation-view-subscription conversation))
+                          (null (desktop-shell-tests--recovery-actions widget)))
+                     "a successful Retry attaches and clears the missing-world note"))
+                  (desktop-shell-tests--check
+                   (equal "draft while offline" (gtk:text-buffer-text buffer))
+                   "the draft survives the missing world and Retry")))))))
+        (test-assert (zerop submits) "Retry never submits chat input")
+        (test-assert (zerop consoles) "a missing world opens no console")
+        (test-assert (not launched-p) "the desktop never starts a world")
+        (test-assert (not (world-server-running-p configuration))
+                     "no world lease or restart remains")
+        (test-assert (null (world-client-entry configuration))
+                     "the disposable world directory stays empty"))))
+  nil)
+
+(-> desktop-shell-tests--aborted-turn (string integer) list)
+(defun desktop-shell-tests--aborted-turn (condition-type sequence)
+  "Return a live turn-aborted record event naming CONDITION-TYPE at SEQUENCE."
+  (list :record
+        :record   (list :turn-aborted
+                        :turn-start-seq    1
+                        :last-complete-seq 2
+                        :reason            :application-error
+                        :condition-type    condition-type
+                        :message           "HTTP 401 sentinel-7d2c")
+        :sequence sequence))
+
+(-> test-desktop-shell-failure-recovery () null)
+(defun test-desktop-shell-failure-recovery ()
+  "Authentication failure offers setup; transport failure reconnects once and resubmits nothing."
+  (let* ((snapshot     (desktop-shell-tests--readiness-snapshot :stored-unverified))
+         (subscription (desktop-shell-tests--subscription :snapshot snapshot))
+         (replacement  (desktop-shell-tests--subscription :snapshot snapshot))
+         (switches     nil)
+         (submits      0))
+    (test-call-with-function-replacements
+     (list
+      (list 'desktop-subscription-switch
+            (lambda (old channel-id projection)
+              (declare (ignore old projection))
+              (push channel-id switches)
+              replacement))
+      (list 'desktop-subscription-submit
+            (lambda (&rest arguments)
+              (declare (ignore arguments))
+              (incf submits)
+              "unexpected")))
+     (lambda ()
+       (desktop-shell-tests--with-shell
+        subscription
+        (lambda (shell)
+          (let* ((widget       (desktop-shell-widget shell))
+                 (conversation (desktop-shell-conversation-view shell))
+                 (projection   (desktop-conversation-view-projection conversation))
+                 (buffer       (desktop-conversation-view-composer-buffer conversation))
+                 (composer     (desktop-conversation-view-composer-state conversation))
+                 (pending      (list :id "in-flight" :text "earlier" :draft "earlier"))
+                 (reconnect    (desktop-shell-tests--recovery-button widget :reconnect)))
+            (labels ((apply-event (event)
+                       (desktop-projection-apply projection event)
+                       (desktop-conversation-view--render conversation))
+
+                     (text ()
+                       (desktop-shell-tests--recovery-text widget))
+
+                     (actions ()
+                       (desktop-shell-tests--recovery-actions widget)))
+              (apply-event (desktop-shell-tests--aborted-turn
+                            "AUTOLITH::PROVIDER--AUTHENTICATION-FAILURE" 1))
+              (desktop-shell-tests--check
+               (equal '(:settings :console) (actions))
+               "an authentication failure offers Model settings and the setup console")
+              (desktop-shell-tests--check
+               (search "deep-think" (text))
+               "the authentication note names the selected model")
+              (desktop-shell-tests--check
+               (not (or (search "sentinel-7d2c" (text)) (search "401" (text))))
+               "the authentication note never repeats the raw failure")
+              (apply-event '(:status :status :provider-request-completed :sequence 2))
+              (desktop-shell-tests--check
+               (equal "Credentials stored. The next message will verify them." (text))
+               "a completed provider request clears the authentication failure")
+              (apply-event (desktop-shell-tests--aborted-turn
+                            "AUTOLITH::PROVIDER-RESULT-REJECTED" 3))
+              (desktop-shell-tests--check
+               (not (member :console (actions)))
+               "a failure that is not authentication offers no setup")
+              (setf (gtk:text-buffer-text buffer) "unsent draft"
+                    (desktop-composer-state-submission composer) pending)
+              (desktop-projection-note-disconnected projection)
+              (desktop-conversation-view--render conversation)
+              (desktop-shell-tests--check
+               (equal '(:reconnect) (actions))
+               "a lost transport offers Reconnect")
+              (when reconnect
+                (desktop-shell-tests--click reconnect)
+                (desktop-shell-tests--click reconnect))
+              (desktop-main-loop-dispatcher-drain
+               (desktop-conversation-view-dispatcher conversation))
+              (desktop-shell-tests--check
+               (equal '("shell-test") switches)
+               "repeated Reconnect clicks attach the same channel once")
+              (desktop-shell-tests--check
+               (eq replacement (desktop-conversation-view-subscription conversation))
+               "Reconnect adopts the fresh attachment")
+              (desktop-shell-tests--check
+               (and (equal "unsent draft" (gtk:text-buffer-text buffer))
+                    (equal pending (desktop-composer-state-submission composer)))
+               "Reconnect keeps the draft and the in-flight submission")
+              (desktop-shell-tests--check
+               (not (member :reconnect (actions)))
+               "the fresh attachment clears the transport note")
+              (setf (desktop-composer-state-submission composer) nil)))))))
+    (test-assert (zerop submits) "recovery never resubmits chat input"))
+  nil)
+
+(-> test-desktop-shell-stalled-turn () null)
+(defun test-desktop-shell-stalled-turn ()
+  "A silent busy turn shows bounded elapsed time with Cancel and Reconnect without locking chat."
+  (let ((subscription
+          (desktop-shell-tests--subscription
+           :snapshot (desktop-shell-tests--readiness-snapshot :verified)))
+        (now      1000)
+        (commands nil))
+    (test-call-with-function-replacements
+     (list
+      (list 'desktop-chat--seconds (lambda () now))
+      (list 'desktop-subscription-call
+            (lambda (subscription command &rest arguments)
+              (declare (ignore subscription arguments))
+              (push command commands)
+              (list :ok t :accepted-p t))))
+     (lambda ()
+       (desktop-shell-tests--with-shell
+        subscription
+        (lambda (shell)
+          (let* ((widget       (desktop-shell-widget shell))
+                 (conversation (desktop-shell-conversation-view shell))
+                 (projection   (desktop-conversation-view-projection conversation))
+                 (cancel       (desktop-shell-tests--recovery-button widget :cancel))
+                 (reconnect    (desktop-shell-tests--recovery-button widget :reconnect)))
+            (labels ((apply-event (event)
+                       (desktop-projection-apply projection event)
+                       (desktop-conversation-view--render conversation))
+
+                     (render-at (seconds)
+                       (setf now seconds)
+                       (desktop-conversation-view--render conversation))
+
+                     (text ()
+                       (desktop-shell-tests--recovery-text widget))
+
+                     (actions ()
+                       (desktop-shell-tests--recovery-actions widget))
+
+                     (chat-usable-p ()
+                       (every #'gtk:widget-sensitive-p
+                              (list (desktop-conversation-view-composer conversation)
+                                    (desktop-conversation-view-send-button conversation)
+                                    (desktop-conversation-view-new-chat-button
+                                     conversation)))))
+              (apply-event '(:status :status :working :sequence 1))
+              (render-at 1029)
+              (desktop-shell-tests--check
+               (null (actions))
+               "a turn quiet for under thirty seconds shows no stall")
+              (render-at 1065)
+              (desktop-shell-tests--check
+               (equal '(:cancel :reconnect) (actions))
+               "a stalled turn offers Cancel turn and Reconnect")
+              (desktop-shell-tests--check
+               (search "1m 05s" (text))
+               "a stalled turn shows how long it has been silent")
+              (desktop-shell-tests--check
+               (chat-usable-p)
+               "a stalled turn keeps the composer usable")
+              (when cancel
+                (desktop-shell-tests--click cancel)
+                (desktop-shell-tests--click cancel))
+              (desktop-main-loop-dispatcher-drain
+               (desktop-conversation-view-dispatcher conversation))
+              (desktop-shell-tests--check
+               (equal '(:cancel) commands)
+               "repeated Cancel turn clicks send one cancellation")
+              (desktop-shell-tests--check
+               (and cancel
+                    reconnect
+                    (not (gtk:widget-sensitive-p cancel))
+                    (gtk:widget-sensitive-p reconnect)
+                    (chat-usable-p))
+               "a pending cancellation disables only Cancel turn")
+              (render-at 8300)
+              (desktop-shell-tests--check
+               (search "over an hour" (text))
+               "a long silence reads as a bounded duration")
+              (apply-event '(:text :delta "back" :sequence 2))
+              (desktop-shell-tests--check
+               (null (actions))
+               "a new event ends the stall")
+              (apply-event '(:work-finished :kind :turn :idle-p t :sequence 3))
+              (apply-event '(:status :status :working :sequence 4))
+              (render-at 8400)
+              (desktop-shell-tests--check
+               (and cancel
+                    (member :cancel (actions))
+                    (gtk:widget-sensitive-p cancel))
+               "a later stalled turn can be cancelled again"))))))))
+  nil)
+
+(-> desktop-shell-tests--bounds (t t) (option list))
+(defun desktop-shell-tests--bounds (widget target)
+  "Return WIDGET's allocated left, top, right and bottom edges in TARGET's coordinates."
+  (multiple-value-bind (computed-p rect) (gtk:widget-compute-bounds widget target)
+    (when computed-p
+      (let ((left (gir:invoke (rect 'get-x)))
+            (top  (gir:invoke (rect 'get-y))))
+        (list left top
+              (+ left (gir:invoke (rect 'get-width)))
+              (+ top (gir:invoke (rect 'get-height))))))))
+
+(-> desktop-shell-tests--contained-p (t t t) boolean)
+(defun desktop-shell-tests--contained-p (inner outer target)
+  "Return whether INNER lies within OUTER, both measured in TARGET's coordinates."
+  (let ((inside  (desktop-shell-tests--bounds inner target))
+        (outside (desktop-shell-tests--bounds outer target)))
+    (and inside outside
+         (<= (first outside) (first inside))
+         (<= (second outside) (second inside))
+         (<= (third inside) (third outside))
+         (<= (fourth inside) (fourth outside)))))
+
+(-> desktop-shell-tests--unsqueezed-p (t) boolean)
+(defun desktop-shell-tests--unsqueezed-p (widget)
+  "Return whether WIDGET was allocated at least its minimum width.
+
+The measured minimum includes CSS padding and borders, so it is compared with
+the allocated bounds rather than the narrower content width."
+  (let ((bounds (desktop-shell-tests--bounds widget widget)))
+    (and bounds
+         (>= (- (third bounds) (first bounds))
+             (nth-value 0 (gtk:widget-measure widget gtk:+orientation-horizontal+ -1))))))
+
+(-> test-desktop-shell-recovery-layout () null)
+(defun test-desktop-shell-recovery-layout ()
+  "Recovery notes, the companion and unread feedback fit default, focused and narrow windows."
+  (let* ((entries      (loop for index from 1 to 12
+                             collect (list :sequence index :kind :message
+                                           :id (format nil "record:~D" index) :role :user
+                                           :text (format nil "Layout row ~D long enough to wrap."
+                                                         index))))
+         (snapshot     (append (desktop-shell-tests--readiness-snapshot :setup-needed)
+                               (list :entries entries)))
+         (subscription (desktop-shell-tests--subscription :snapshot snapshot)))
+    (desktop-shell-tests--with-narrow-shell
+     subscription
+     (lambda (window shell conversation operations avatar close)
+       (declare (ignore operations))
+       (let* ((root       (desktop-shell-widget shell))
+              (view       (desktop-conversation-view-widget conversation))
+              (projection (desktop-conversation-view-projection conversation))
+              (panel      (desktop-widget-find-by-name root "desktop-recovery"))
+              (composer   (desktop-conversation-view-composer-scroll conversation))
+              (focus      (desktop-widget-find-by-name root "desktop-focus-chat"))
+              (latest     (desktop-widget-find-by-name root "desktop-latest-button"))
+              (watchers   nil))
+         (labels ((after-layout (continuation)
+                    (gtk:timeout-add 200 (lambda () (funcall continuation) nil)))
+
+                  (note-parts ()
+                    (remove-if-not
+                     #'gtk:widget-is-visible-p
+                     (list* (desktop-widget-find-by-name root "desktop-recovery-message")
+                            (desktop-widget-find-by-name root "desktop-recovery-command")
+                            (mapcar (lambda (action)
+                                      (desktop-shell-tests--recovery-button root action))
+                                    +desktop-shell-tests-recovery-actions+))))
+
+                  (check-note (description)
+                    (let ((parts (and panel (note-parts))))
+                      (desktop-shell-tests--check
+                       (and panel
+                            (gtk:widget-is-visible-p panel)
+                            (desktop-shell-tests--contained-p panel view root)
+                            (<= (third (desktop-shell-tests--bounds view root))
+                                (gtk:widget-width window)))
+                       (format nil "~A stays inside the conversation and window" description))
+                      (desktop-shell-tests--check
+                       (and (>= (length parts) 2)
+                            (every (lambda (part)
+                                     (and (desktop-shell-tests--contained-p part panel root)
+                                          (desktop-shell-tests--unsqueezed-p part)))
+                                   parts))
+                       (format nil "~A shows every part unclipped" description))
+                      (desktop-shell-tests--check
+                       (and panel
+                            (< (fourth (desktop-shell-tests--bounds panel root))
+                               (second (desktop-shell-tests--bounds composer root)))
+                            (>= (gtk:widget-height composer) 64))
+                       (format nil "~A leaves a usable composer below it" description))))
+
+                  (check-watcher ()
+                    (test-call-with-function-replacements
+                     (list
+                      (list 'gtk:timeout-add
+                            (lambda (milliseconds function)
+                              (push (cons milliseconds function) watchers)
+                              0)))
+                     (lambda ()
+                       (desktop-projection-apply
+                        projection '(:status :status :working :sequence 1))
+                       (desktop-conversation-view--render conversation)
+                       (desktop-conversation-view--render conversation)))
+                    (desktop-shell-tests--check
+                     (equal '(1000) (mapcar #'first watchers))
+                     "a busy visible chat schedules one progress watcher")
+                    (desktop-shell-tests--check
+                     (and watchers (eq t (funcall (rest (first watchers)))))
+                     "the progress watcher continues while the turn is busy")
+                    (desktop-projection-apply
+                     projection '(:work-finished :kind :turn :idle-p t :sequence 2))
+                    (desktop-conversation-view--render conversation)
+                    (desktop-shell-tests--check
+                     (and watchers (null (funcall (rest (first watchers)))))
+                     "the progress watcher stops once the turn is idle"))
+
+                  (check-unread-then-close ()
+                    (let ((adjustment
+                            (gtk:scrolled-window-vadjustment
+                             (desktop-conversation-view-history-scroll conversation))))
+                      (setf (gtk:adjustment-value adjustment) 0.0d0)
+                      (desktop-projection-reset
+                       projection
+                       (list* :sequence 5
+                              (append (desktop-shell-tests--readiness-snapshot :setup-needed)
+                                      (list :entries
+                                            (append entries
+                                                    (list (list :sequence 13
+                                                                :kind     :message
+                                                                :id       "record:13"
+                                                                :role     :assistant
+                                                                :text     "Unread answer")))))))
+                      (desktop-conversation-view--render conversation)
+                      (after-layout
+                       (lambda ()
+                         (desktop-shell-tests--check
+                          (and latest
+                               (equal "New messages"
+                                      (desktop-shell-tests--button-label latest))
+                               (desktop-shell-tests--contained-p
+                                latest (desktop-conversation-view-navigation conversation) root)
+                               (desktop-shell-tests--unsqueezed-p latest))
+                          "the narrow unread feedback stays visible and unclipped")
+                         (funcall close)))))
+
+                  (narrow-default-then ()
+                    (desktop-shell-tests--click focus)
+                    (after-layout
+                     (lambda ()
+                       (desktop-shell-tests--check
+                        (and (< (gtk:widget-width window) 760)
+                             (= +desktop-avatar-size+
+                                (gtk:widget-width (desktop-avatar-widget avatar))))
+                        "the narrow default window keeps the companion at full size")
+                       (check-note "the narrow default missing-world note")
+                       (check-unread-then-close))))
+
+                  (narrow-focused-then ()
+                    (setf (gtk:window-default-size window) '(440 860))
+                    (after-layout
+                     (lambda ()
+                       (desktop-shell-tests--check
+                        (< (gtk:widget-width window) 760)
+                        "the focused window takes a narrow compact allocation")
+                       (check-note "the narrow focused missing-world note")
+                       (narrow-default-then))))
+
+                  (focused-then ()
+                    (desktop-shell-tests--click focus)
+                    (after-layout
+                     (lambda ()
+                       (check-note "the focused 760 by 860 missing-world note")
+                       (narrow-focused-then)))))
+           (desktop-conversation-view-set-avatar conversation avatar)
+           (after-layout
+            (lambda ()
+              (desktop-shell-tests--check
+               (and (= 760 (gtk:widget-width window)) (= 860 (gtk:widget-height window)))
+               "the default window allocates 760 by 860")
+              (check-note "the 760 by 860 setup note")
+              (desktop-shell-tests--check
+               (and (eq :arrive (getf (desktop-avatar-reaction avatar) :clip))
+                    (null (desktop-avatar-timer-id avatar))
+                    (= +desktop-avatar-size+
+                       (gtk:widget-width (desktop-avatar-widget avatar))))
+               "the arriving companion shows its static reduced-motion frame at full size")
+              (check-watcher)
+              (desktop-conversation-view-show-missing-world conversation (lambda () nil))
+              (after-layout
+               (lambda ()
+                 (check-note "the 760 by 860 missing-world note")
+                 (focused-then))))))))
+     :deferred-p t))
+  nil)

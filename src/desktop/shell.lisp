@@ -52,6 +52,20 @@
             "Return to the conversation"))
   nil)
 
+(defparameter +desktop-shell-models-page+ 1
+  "The position of the Models page among the Activity tabs.")
+
+(-> desktop-shell--show-model-settings (desktop-shell) null)
+(defun desktop-shell--show-model-settings (shell)
+  "Show the Activity page with its Models tab selected."
+  (desktop-shell--show-page shell :activity)
+  (let ((tabs (desktop-widget-find-by-name (desktop-shell-activity-page shell)
+                                           "desktop-operations-tabs")))
+    (when tabs
+      (setf (gtk:notebook-current-page (desktop-widget-as tabs "Notebook"))
+            +desktop-shell-models-page+)))
+  nil)
+
 (-> desktop-shell-show-page (desktop-shell keyword) null)
 (defun desktop-shell-show-page (shell page)
   "Show PAGE, one of :chat or :activity, and return NIL."
@@ -552,6 +566,9 @@
                         :activity
                         :chat))))
     (desktop-shell--show-page shell :chat)
+    (when conversation-view
+      (setf (desktop-conversation-view-settings-function conversation-view)
+            (lambda () (desktop-shell--show-model-settings shell))))
     (desktop-shell--configure-companion widget)
     (when operations-view
       (desktop-operations-view--organize operations-view))
