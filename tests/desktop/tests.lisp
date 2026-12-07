@@ -81,6 +81,13 @@
     test-desktop-chat-stream-without-record
     test-desktop-chat-stream-surface-identity
     test-desktop-chat-focus-shortcut
+    test-desktop-chat-job-actions
+    test-desktop-chat-plan-card
+    test-desktop-chat-plan-refresh
+    test-desktop-chat-activity-cards
+    test-desktop-chat-activity-preserves-reading
+    test-desktop-chat-context-labels
+    test-desktop-chat-approval-reconnect
     test-desktop-conversation-streaming-cleared
     test-desktop-composer-new-chat-button
     test-desktop-conversation-channels-toggle

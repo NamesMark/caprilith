@@ -61,6 +61,8 @@
                    '(:items ((:name "setting"))))
                   (:models
                    '(:items ((:id "model"))))
+                  (:plan
+                   '(:objective "Ship" :steps ((:id "step-1" :text "one" :status :doing))))
                   (otherwise
                    nil))))))
 
@@ -116,6 +118,10 @@
          (test-assert (equal (desktop-connection-tests--approval)
                              (getf state :pending-approval))
                       "reconnect refreshes the approval snapshot"))
+       (test-assert (equal '(:objective "Ship"
+                             :steps ((:id "step-1" :text "one" :status :doing)))
+                           (desktop-subscription-plan subscription))
+                    "reconnect refreshes the plan snapshot")
        (desktop-subscription-close subscription))))
   nil)
 

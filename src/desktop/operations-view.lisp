@@ -649,11 +649,16 @@
             (desktop-operations-view-answered-approval-id view) nil
             answered nil
             (desktop-operations-view-last-approval-signature view) :unset))
-    (let ((signature (list approval
-                           (desktop-operations-view-answered-approval-id view))))
+    (let* ((ready-p   (eq (getf state :connection-state) :ready))
+           (signature (list approval
+                            (desktop-operations-view-answered-approval-id view)
+                            ready-p)))
       (unless (equal signature
                      (desktop-operations-view-last-approval-signature view))
-        (setf (desktop-operations-view-last-approval-signature view) signature)
+        (setf (desktop-operations-view-last-approval-signature view) signature
+              (gtk:widget-sensitive-p
+               (desktop-operations-view-approval-options view))
+              ready-p)
         (setf (gtk:widget-visible-p
                (desktop-operations-view-approval-widget view))
               (not (null approval))
@@ -865,7 +870,8 @@
 (defun desktop-operations-view-answer (view approval-id value)
   "Answer the pending approval APPROVAL-ID with one server-offered VALUE.
 
-A repeated or unknown answer sends nothing."
+A repeated or unknown answer, or one given before the reconnect snapshot
+arrives, sends nothing."
   (when (and (desktop-operations-view-p view)
              (non-empty-string-p approval-id)
              (stringp value))
@@ -878,6 +884,8 @@ A repeated or unknown answer sends nothing."
            (answered     (desktop-operations-view-answered-approval-id view)))
       (cond
         ((not (and pending (equal approval-id (getf pending :id))))
+         nil)
+        ((not (eq (getf state :connection-state) :ready))
          nil)
         ((and answered (string= approval-id answered))
          nil)
@@ -1011,9 +1019,10 @@ A repeated or unknown answer sends nothing."
                  view (princ-to-string condition))))))))))
   nil)
 
-(-> desktop-operations-view-job-send (desktop-operations-view string string) null)
-(defun desktop-operations-view-job-send (view job-id text)
-  "Send TEXT to the job JOB-ID."
+(-> desktop-operations-view-job-send
+    (desktop-operations-view string string &key (:settled-function (option function))) null)
+(defun desktop-operations-view-job-send (view job-id text &key settled-function)
+  "Send TEXT to the job JOB-ID, then report whether the world accepted it to SETTLED-FUNCTION."
   (when (and (desktop-operations-view-p view)
              (non-empty-string-p job-id)
              (stringp text))
@@ -1035,18 +1044,21 @@ A repeated or unknown answer sends nothing."
                 (lambda ()
                   (setf (desktop-operations-view-selected-job-id view) job-id)
                   (desktop-operations-view--set-status view "Job input sent.")
-                  (desktop-operations-view--render view))))
+                  (desktop-operations-view--render view)
+                  (when settled-function (funcall settled-function t)))))
            (error (condition)
              (desktop-operations-view--post-main-if-current
               view generation
               (lambda ()
                 (desktop-operations-view--set-status
-                 view (princ-to-string condition))))))))))
+                 view (princ-to-string condition))
+                (when settled-function (funcall settled-function nil))))))))))
   nil)
 
-(-> desktop-operations-view-job-cancel (desktop-operations-view string) null)
-(defun desktop-operations-view-job-cancel (view job-id)
-  "Cancel the job JOB-ID."
+(-> desktop-operations-view-job-cancel
+    (desktop-operations-view string &key (:settled-function (option function))) null)
+(defun desktop-operations-view-job-cancel (view job-id &key settled-function)
+  "Cancel the job JOB-ID, then report whether the world accepted it to SETTLED-FUNCTION."
   (when (and (desktop-operations-view-p view)
              (non-empty-string-p job-id))
     (let ((subscription (desktop-operations-view-subscription view))
@@ -1067,13 +1079,15 @@ A repeated or unknown answer sends nothing."
                   (setf (desktop-operations-view-selected-job-id view) job-id)
                   (desktop-operations-view--set-status
                    view "Job cancellation requested.")
-                  (desktop-operations-view--render view))))
+                  (desktop-operations-view--render view)
+                  (when settled-function (funcall settled-function t)))))
            (error (condition)
              (desktop-operations-view--post-main-if-current
               view generation
               (lambda ()
                 (desktop-operations-view--set-status
-                 view (princ-to-string condition))))))))))
+                 view (princ-to-string condition))
+                (when settled-function (funcall settled-function nil))))))))))
   nil)
 
 (-> desktop-operations-view-set-setting (desktop-operations-view t t) null)

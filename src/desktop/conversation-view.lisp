@@ -165,7 +165,10 @@
   (last-conversations :unset)
   (scroll-handler nil)
   (last-approval-id :unset)
-  (history-rows nil))
+  (history-rows nil)
+  context-label
+  (job-actions nil)
+  (plan-signature :unset))
 
 (-> desktop-conversation-view-attachment (desktop-conversation-view) (option list))
 (defun desktop-conversation-view-attachment (view)
@@ -361,6 +364,121 @@ the row, its Copy control and their focus survive."
       (show message)
       (values row #'show))))
 
+;;; Plan, tool, memory and job activity share one card: a one-line summary
+;;; that expands in place. Only jobs fetch anything on expansion, and only jobs
+;;; carry steering and cancellation, so the card itself holds no job state.
+
+(defparameter +desktop-chat-live-job-states+ '(:queued :running)
+  "The job states that still accept steering and cancellation.")
+
+(-> desktop-chat-activity-card
+    (list &key (:details-function function) (:steer-function function)
+          (:cancel-function function))
+    (values t function &optional))
+(defun desktop-chat-activity-card
+    (item &key details-function steer-function cancel-function)
+  "Build a collapsed activity card for ITEM, and a function applying an updated ITEM.
+
+DETAILS-FUNCTION receives the item and a function that shows fetched text.
+STEER-FUNCTION receives a job identifier and text. CANCEL-FUNCTION receives a
+job identifier and is called only after a second, confirming click."
+  (let ((card         (gtk:make-box :orientation gtk:+orientation-vertical+ :spacing 4))
+        (header       (gtk:make-box :orientation gtk:+orientation-horizontal+ :spacing 8))
+        (summary      (gtk:make-label :str ""))
+        (toggle       (gtk:make-button :label "Details"))
+        (body         (gtk:make-box :orientation gtk:+orientation-vertical+ :spacing 4))
+        (detail       (gtk:make-label :str ""))
+        (actions      (gtk:make-box :orientation gtk:+orientation-horizontal+ :spacing 6))
+        (input        (gtk:make-entry))
+        (steer        (gtk:make-button :label "Send steer"))
+        (cancel       (gtk:make-button :label "Cancel job"))
+        (current      item)
+        (expanded-p   nil)
+        (confirming-p nil))
+    (labels ((refresh ()
+               (let* ((job-id       (getf current :job-id))
+                      (text         (getf current :detail))
+                      (live-p       (getf current :live-p))
+                      (steer-state  (getf (getf current :actions) :steer))
+                      (cancel-state (getf (getf current :actions) :cancel))
+                      (label        (format nil "~A~@[ ~A~]"
+                                            (or (getf current :title) "Activity")
+                                            (getf current :summary)))
+                      (steerable-p  (and live-p (null steer-state)
+                                         (not (eq cancel-state :done)))))
+                 (unless job-id
+                   (setf (gtk:label-text detail) (or text "")))
+                 (when (eq steer-state :done)
+                   (setf (gtk:editable-text input) ""))
+                 (when cancel-state
+                   (setf confirming-p nil))
+                 (setf (gtk:label-text summary) label
+                       (gtk:widget-tooltip-text summary) label
+                       (gtk:widget-visible-p toggle) (not (null (or text job-id)))
+                       (gtk:button-label toggle) (if expanded-p "Hide" "Details")
+                       (gtk:widget-visible-p body) expanded-p
+                       (gtk:widget-visible-p detail) expanded-p
+                       (gtk:widget-visible-p actions) (not (null job-id))
+                       (gtk:widget-sensitive-p input) steerable-p
+                       (gtk:widget-sensitive-p steer) steerable-p
+                       (gtk:widget-sensitive-p cancel) (and live-p (null cancel-state))
+                       (gtk:button-label cancel)
+                       (if confirming-p "Confirm cancel" "Cancel job"))))
+             (toggle-details ()
+               (setf expanded-p (not expanded-p))
+               (when (and expanded-p (getf current :job-id) details-function)
+                 (setf (gtk:label-text detail) "Loading...")
+                 (funcall details-function current
+                          (lambda (text) (setf (gtk:label-text detail) text))))
+               (refresh))
+             (send-steer ()
+               (let ((text (string-trim '(#\Space #\Tab #\Newline #\Return)
+                                        (gtk:editable-text input))))
+                 (when (and steer-function (plusp (length text)))
+                   (funcall steer-function (getf current :job-id) text))))
+             (request-cancel ()
+               (cond
+                 (confirming-p
+                  (setf confirming-p nil)
+                  (when cancel-function
+                    (funcall cancel-function (getf current :job-id))))
+                 (t
+                  (setf confirming-p t)))
+               (refresh)))
+      (setf (gtk:widget-name card) "desktop-activity-card"
+            (gtk:widget-name summary) "desktop-activity-summary"
+            (gtk:widget-name toggle) "desktop-activity-details"
+            (gtk:widget-name detail) "desktop-activity-detail"
+            (gtk:widget-name input) "desktop-activity-steer-input"
+            (gtk:widget-name steer) "desktop-activity-steer"
+            (gtk:widget-name cancel) "desktop-activity-cancel"
+            (gtk:widget-tooltip-text input) "Steer this job"
+            (gtk:widget-hexpand-p summary) t
+            (gtk:widget-halign summary) gtk:+align-start+
+            (gtk:label-ellipsize summary) gtk:+inscription-overflow-ellipsize-end+
+            (gtk:label-xalign summary) 0.0
+            (gtk:label-wrap-p detail) t
+            (gtk:label-selectable-p detail) t
+            (gtk:label-xalign detail) 0.0
+            (gtk:widget-hexpand-p input) t
+            (gtk:widget-margin-top card) 4
+            (gtk:widget-margin-bottom card) 4)
+      (gtk:widget-add-css-class toggle "flat")
+      (gtk:box-append header summary)
+      (gtk:box-append header toggle)
+      (gtk:box-append actions input)
+      (gtk:box-append actions steer)
+      (gtk:box-append actions cancel)
+      (gtk:box-append body detail)
+      (gtk:box-append body actions)
+      (gtk:box-append card header)
+      (gtk:box-append card body)
+      (gtk:connect toggle "clicked" (lambda (button) (declare (ignore button)) (toggle-details)))
+      (gtk:connect steer "clicked" (lambda (button) (declare (ignore button)) (send-steer)))
+      (gtk:connect cancel "clicked" (lambda (button) (declare (ignore button)) (request-cancel)))
+      (refresh)
+      (values card (lambda (next) (setf current next) (refresh))))))
+
 (-> desktop-chat-focus-shortcut-p (t t) boolean)
 (defun desktop-chat-focus-shortcut-p (key-value modifiers)
   "Recognize Ctrl+L while allowing lock and Shift bits but excluding Alt and Super."
@@ -523,6 +641,250 @@ the row, its Copy control and their focus survive."
   "Return the row key of ENTRY, which a streamed answer shares with its record."
   (or (getf entry :view-id) (getf entry :id)))
 
+;;; Plan-card identity is its own constant so a reordered or renumbered plan
+;;; never aliases a chat entry, and every text it shows stays within the
+;;; semantic limits the server applies to activity entries.
+
+(defparameter +desktop-chat-plan-card-id+ "plan-card"
+  "The row key of the single current-plan card.")
+
+(-> desktop-conversation-view--plan-item (t) (option list))
+(defun desktop-conversation-view--plan-item (plan)
+  "Return the bounded card item for PLAN, or NIL when it has no steps."
+  (let* ((steps (getf plan :steps))
+         (done  (count :done steps :key (lambda (step) (getf step :status)))))
+    (when steps
+      (if (= done (length steps))
+          (list :kind :plan-card :id +desktop-chat-plan-card-id+ :title "Plan"
+                :summary "complete, see Activity")
+          (list :kind    :plan-card
+                :id      +desktop-chat-plan-card-id+
+                :title   "Plan"
+                :summary (format nil "~D of ~D complete" done (length steps))
+                :detail
+                (bounded-string
+                 (format nil "~A~{~%~A~}"
+                         (bounded-string
+                          (or (getf plan :objective) "")
+                          :limit *application-client-conversation-history-summary-limit*)
+                         (loop for step in steps
+                               for position from 1
+                               collect (format nil "~D. [~(~A~)] ~A" position
+                                               (getf step :status)
+                                               (bounded-string
+                                                (or (getf step :text) "")
+                                                :limit
+                                                *application-client-conversation-history-summary-limit*))))
+                 :limit *application-client-conversation-history-detail-limit*))))))
+
+(-> desktop-conversation-view--job-actions (desktop-conversation-view string) list)
+(defun desktop-conversation-view--job-actions (view job-id)
+  "Return the steer and cancel acknowledgement states VIEW holds for JOB-ID."
+  (copy-list (rest (assoc job-id (desktop-conversation-view-job-actions view)
+                          :test #'equal))))
+
+(-> desktop-conversation-view--set-job-action
+    (desktop-conversation-view string keyword (option keyword)) null)
+(defun desktop-conversation-view--set-job-action (view job-id action value)
+  "Record VALUE as the acknowledgement state of ACTION on JOB-ID."
+  (let ((entry (assoc job-id (desktop-conversation-view-job-actions view)
+                      :test #'equal)))
+    (if entry
+        (setf (getf (rest entry) action) value)
+        (push (list job-id action value) (desktop-conversation-view-job-actions view))))
+  nil)
+
+(-> desktop-conversation-view--job-item
+    (desktop-conversation-view list (option list) (option list)) list)
+(defun desktop-conversation-view--job-item (view state row entry)
+  "Return the card item for a job's native ROW or its durable completion ENTRY.
+
+A job with a completion entry is finished whatever a stale row still says."
+  (let* ((job-id (if row
+                     (getf row :id)
+                     (let ((id (getf entry :id)))
+                       (and (uiop:string-prefix-p "job:" id) (subseq id 4)))))
+         (live-p (and row (null entry)
+                      (eq (getf state :connection-state) :ready)
+                      (member (getf row :state) +desktop-chat-live-job-states+))))
+    (append (or entry
+                (list :kind    :job
+                      :id      (format nil "job:~A" job-id)
+                      :title   (format nil "Job ~A" job-id)
+                      :summary (format nil "~(~A~)~@[ ~A~]" (getf row :state)
+                                       (getf row :activity))))
+            (list :job-id  job-id
+                  :live-p  (not (null live-p))
+                  :actions (and job-id
+                                (desktop-conversation-view--job-actions view job-id))))))
+
+(-> desktop-conversation-view--display-items (desktop-conversation-view list) list)
+(defun desktop-conversation-view--display-items (view state)
+  "Return STATE's chat rows in order, with the plan and live jobs after the latest user turn."
+  (let* ((entries  (remove-if-not
+                    (lambda (entry)
+                      (member (getf entry :kind) '(:message :tool :plan :job :memory)))
+                    (getf state :entries)))
+         (finished (loop for entry in entries
+                         when (eq (getf entry :kind) :job)
+                           collect (getf entry :id)))
+         (live     (loop for row in (desktop-operations-view--jobs state)
+                         when (and (member (getf row :state)
+                                           +desktop-chat-live-job-states+)
+                                   (not (member (format nil "job:~A" (getf row :id))
+                                                finished :test #'equal)))
+                           collect (desktop-conversation-view--job-item
+                                    view state row nil)))
+         (plan     (desktop-conversation-view--plan-item
+                    (desktop-subscription-plan
+                     (desktop-conversation-view-subscription view))))
+         (anchor   (1+ (or (position-if (lambda (entry)
+                                          (and (eq (getf entry :kind) :message)
+                                               (eq (getf entry :role) :user)))
+                                        entries :from-end t)
+                           -1)))
+         (items    (mapcar (lambda (entry)
+                             (if (eq (getf entry :kind) :job)
+                                 (desktop-conversation-view--job-item
+                                  view state nil entry)
+                                 entry))
+                           entries)))
+    (append (subseq items 0 anchor)
+            (when plan (list plan))
+            live
+            (subseq items anchor))))
+
+(-> desktop-conversation-view--job-details (desktop-conversation-view list function) null)
+(defun desktop-conversation-view--job-details (view item deliver)
+  "Fetch one bounded transcript page for ITEM's job and pass its text to DELIVER."
+  (let ((subscription (desktop-conversation-view-subscription view))
+        (job-id       (getf item :job-id)))
+    (desktop-conversation-view--post-worker
+     view
+     (lambda ()
+       (let ((text (handler-case
+                       (let ((content
+                               (getf (desktop-operations-view--native-value
+                                      (desktop-operations-view--call-on
+                                       subscription :job-transcript job-id
+                                       :output :text :offset 0
+                                       :limit +desktop-operations-transcript-limit+))
+                                     :content)))
+                         (if (non-empty-string-p content)
+                             content
+                             "No transcript yet."))
+                     (error ()
+                       "The transcript is unavailable."))))
+         (desktop-conversation-view--post-main
+          view (lambda () (funcall deliver text)))))))
+  nil)
+
+(-> desktop-conversation-view--act-on-job
+    (desktop-conversation-view string keyword function) null)
+(defun desktop-conversation-view--act-on-job (view job-id action send)
+  "Run SEND once for ACTION on JOB-ID until the world answers.
+
+SEND receives the operations view and a function taking the acceptance flag. A
+refusal makes ACTION available again; an acceptance keeps it spent."
+  (let ((operations (desktop-conversation-view-operations-view view)))
+    (when (and operations
+               (null (getf (desktop-conversation-view--job-actions view job-id)
+                           action)))
+      (desktop-conversation-view--set-job-action view job-id action :pending)
+      (funcall send operations
+               (lambda (accepted-p)
+                 (desktop-conversation-view--set-job-action
+                  view job-id action (and accepted-p :done))
+                 (desktop-conversation-view--render view)))
+      (desktop-conversation-view--render view)))
+  nil)
+
+(-> desktop-conversation-view--build-row
+    (desktop-conversation-view list) (values t function &optional))
+(defun desktop-conversation-view--build-row (view item)
+  "Build the row for ITEM: a message, or an activity card wired to VIEW's native calls."
+  (if (eq (getf item :kind) :message)
+      (desktop-chat-message-row item)
+      (desktop-chat-activity-card
+       item
+       :details-function
+       (lambda (item deliver)
+         (desktop-conversation-view--job-details view item deliver))
+       :steer-function
+       (lambda (job-id text)
+         (desktop-conversation-view--act-on-job
+          view job-id :steer
+          (lambda (operations settled)
+            (desktop-operations-view-job-send
+             operations job-id text :settled-function settled))))
+       :cancel-function
+       (lambda (job-id)
+         (desktop-conversation-view--act-on-job
+          view job-id :cancel
+          (lambda (operations settled)
+            (desktop-operations-view-job-cancel
+             operations job-id :settled-function settled)))))))
+
+(-> desktop-conversation-view--refresh-plan (desktop-conversation-view list) null)
+(defun desktop-conversation-view--refresh-plan (view state)
+  "Read the native plan again after a plan activity entry changed.
+
+The snapshot already carries the plan, so the first render only records the
+entries it saw."
+  (let ((signature    (remove-if-not (lambda (entry) (eq (getf entry :kind) :plan))
+                                     (getf state :entries)))
+        (previous     (desktop-conversation-view-plan-signature view))
+        (subscription (desktop-conversation-view-subscription view)))
+    (setf (desktop-conversation-view-plan-signature view) signature)
+    (unless (or (eq previous :unset) (equal previous signature))
+      (desktop-conversation-view--post-worker
+       view
+       (lambda ()
+         (handler-case
+             (let ((plan (desktop-operations-view--native-value
+                          (desktop-operations-view--call-on subscription :plan))))
+               (desktop-conversation-view--post-main
+                view
+                (lambda ()
+                  (setf (desktop-subscription-plan subscription) plan)
+                  (desktop-conversation-view--render view))))
+           (error ()
+             nil))))))
+  nil)
+
+(-> desktop-conversation-view--context-text (list) string)
+(defun desktop-conversation-view--context-text (state)
+  "Return the goal, context usage and delegated-work labels STATE makes relevant."
+  (let* ((client    (getf state :client-state))
+         (objective (getf (getf client :goal) :objective))
+         (usage     (getf client :usage))
+         (limit     (getf usage :context-limit))
+         (jobs      (getf client :live-job-count)))
+    (format nil "~{~A~^ | ~}"
+            (append
+             (when (non-empty-string-p objective)
+               (list (format nil "Goal: ~A"
+                             (bounded-string
+                              objective
+                              :limit *application-client-conversation-history-title-limit*))))
+             (when (and (getf usage :context-measured-p)
+                        (typep (getf usage :context-used) '(integer 0))
+                        (typep limit '(integer 1)))
+               (list (format nil "Context ~D%"
+                             (round (* 100 (getf usage :context-used)) limit))))
+             (when (typep jobs '(integer 1))
+               (list (format nil "~D delegated job~:P" jobs)))))))
+
+(-> desktop-conversation-view--render-context (desktop-conversation-view list) null)
+(defun desktop-conversation-view--render-context (view state)
+  "Show VIEW's contextual labels near the composer only when STATE has any."
+  (let ((text  (desktop-conversation-view--context-text state))
+        (label (desktop-conversation-view-context-label view)))
+    (setf (gtk:label-text label) text
+          (gtk:widget-tooltip-text label) text
+          (gtk:widget-visible-p label) (plusp (length text))))
+  nil)
+
 (-> desktop-conversation-view--reconcile-rows (desktop-conversation-view list) boolean)
 (defun desktop-conversation-view--reconcile-rows (view entries)
   "Make VIEW's history rows match ENTRIES, building new rows and updating changed ones.
@@ -558,7 +920,8 @@ Return whether any row was added, replaced or removed."
                                       :test #'equal)
           do (cond
                ((null record)
-                (multiple-value-bind (widget update) (desktop-chat-message-row entry)
+                (multiple-value-bind (widget update)
+                    (desktop-conversation-view--build-row view entry)
                   (gtk:list-box-insert history widget index)
                   (setf changed-p t)
                   (push (desktop-chat-history-row-create
@@ -578,11 +941,9 @@ Return whether any row was added, replaced or removed."
 (-> desktop-conversation-view--render-messages
     (desktop-conversation-view list &key (:scroll-p boolean)) null)
 (defun desktop-conversation-view--render-messages (view state &key (scroll-p t))
-  "Reconcile message rows and track unread updates."
+  "Reconcile message and activity rows and track unread updates."
   (when (desktop-conversation-view--reconcile-rows
-         view
-         (remove-if-not (lambda (entry) (eq (getf entry :kind) :message))
-                        (getf state :entries)))
+         view (desktop-conversation-view--display-items view state))
     (unless (desktop-chat-following-p view)
       (setf (gethash view *desktop-chat-unread*) t))
     (desktop-conversation-view--scroll-history-to-end view :force scroll-p)
@@ -719,6 +1080,8 @@ reachable while jobs and settings remain on the activity page."
                                  view))))))
         (setf (desktop-conversation-view-last-approval-id view) approval-id)
         (desktop-conversation-view--render-channels view state)
+        (desktop-conversation-view--refresh-plan view state)
+        (desktop-conversation-view--render-context view state)
         (desktop-conversation-view--render-messages
          view state :scroll-p at-end-p)
         (let ((avatar (desktop-conversation-view-avatar view)))
@@ -1016,7 +1379,9 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
         (desktop-conversation-view-last-conversations view) :unset
         (desktop-conversation-view-last-approval-id view) :unset
         (desktop-conversation-view-scroll-handler view) nil
-        (desktop-conversation-view-history-rows view) nil)
+        (desktop-conversation-view-history-rows view) nil
+        (desktop-conversation-view-job-actions view) nil
+        (desktop-conversation-view-plan-signature view) :unset)
   (gtk:list-box-remove-all (desktop-conversation-view-history-list view))
   (let ((operations (desktop-conversation-view-operations-view view)))
     (when operations
@@ -1156,6 +1521,7 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
          (composer         (gtk:make-text-view))
          (composer-buffer  (gtk:text-view-buffer composer))
          (composer-scroll  (gtk:make-scrolled-window))
+         (context-label    (gtk:make-label :str ""))
          (composer-row     (gtk:make-box :orientation gtk:+orientation-horizontal+
                                          :spacing     6))
          (composer-actions (gtk:make-box :orientation gtk:+orientation-horizontal+
@@ -1187,6 +1553,11 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
           (gtk:widget-name attachment-image) "desktop-attachment-preview"
           (gtk:widget-name remove-button) "desktop-attachment-remove"
           (gtk:widget-name status) "desktop-status"
+          (gtk:widget-name context-label) "desktop-context-label"
+          (gtk:label-ellipsize context-label)
+          gtk:+inscription-overflow-ellipsize-end+
+          (gtk:label-xalign context-label) 0.0
+          (gtk:widget-visible-p context-label) nil
           (gtk:widget-tooltip-text channels-toggle)
           "Show or hide the channel list"
           (gtk:widget-tooltip-text new-chat) "Start a new conversation"
@@ -1239,6 +1610,8 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
     (gtk:box-append composer-actions capture-button)
     (gtk:box-append composer-actions send-button)
     (gtk:box-append composer-row composer-actions)
+    (gtk:widget-add-css-class context-label "dim-label")
+    (gtk:box-append main context-label)
     (gtk:box-append main composer-row)
     (gtk:box-append body channel-panel)
     (gtk:box-append body main)
@@ -1262,6 +1635,7 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
                  :send-button              send-button
                  :new-chat-button          new-chat
                  :status-label             status
+                 :context-label            context-label
                  :steer-toggle             steer-toggle
                  :capture-button           capture-button
                  :attachment-box           attachment-box

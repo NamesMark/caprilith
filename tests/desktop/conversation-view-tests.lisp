@@ -1712,3 +1712,428 @@ unfinished" :sequence 4))
               (equal "Hello **world**!" (copy-text button))
               "Copy returns the durable answer's original text")))))))
   nil)
+
+(-> desktop-conversation-tests--card (desktop-conversation-view integer) t)
+(defun desktop-conversation-tests--card (view index)
+  "Return the activity card at INDEX of VIEW's history, or NIL."
+  (let* ((row  (gtk:list-box-get-row-at-index
+                (desktop-conversation-view-history-list view) index))
+         (card (and row (gtk:widget-first-child row))))
+    (and card (equal "desktop-activity-card" (gtk:widget-name card)) card)))
+
+(-> desktop-conversation-tests--part (t string string) t)
+(defun desktop-conversation-tests--part (card name class)
+  "Return CARD's descendant NAME wrapped as CLASS."
+  (desktop-widget-as (desktop-widget-find-by-name card name) class))
+
+(-> desktop-conversation-tests--drain-both (desktop-conversation-view t) null)
+(defun desktop-conversation-tests--drain-both (view operations)
+  "Run the queued main-loop work of VIEW and OPERATIONS."
+  (desktop-main-loop-dispatcher-drain (desktop-conversation-view-dispatcher view))
+  (desktop-operations-tests--drain operations)
+  (desktop-main-loop-dispatcher-drain (desktop-conversation-view-dispatcher view))
+  nil)
+
+(-> desktop-conversation-tests--native-reply (cons) function)
+(defun desktop-conversation-tests--native-reply (calls)
+  "Return a native call replacement recording into CALLS' cell and answering jobs."
+  (lambda (subscription command &rest arguments)
+    (declare (ignore subscription))
+    (push (cons command arguments) (first calls))
+    (list :result
+          (list :outcome :ok
+                :value
+                (case command
+                  (:job-transcript
+                   (list :content "transcript text" :next-offset 15 :complete t))
+                  (:job-send
+                   (list :accepted (not (equal "job-3" (first arguments)))))
+                  (:job-cancel
+                   (list :accepted t))
+                  (:plan
+                   (list :objective "Refreshed"
+                         :steps (list (list :id "a" :text "one" :status :done)
+                                      (list :id "b" :text "two" :status :done)
+                                      (list :id "c" :text "three" :status :doing))))
+                  (otherwise
+                   nil))))))
+
+(-> test-desktop-chat-job-actions () null)
+(defun test-desktop-chat-job-actions ()
+  "Job cards load transcripts on demand and send each steer and cancel once."
+  (let ((subscription
+          (desktop-conversation-tests--subscription
+           :snapshot
+           (list :entries '((:sequence 1 :kind :message :id "record:1"
+                             :role :user :text "run it")
+                            (:sequence 2 :kind :job :id "job:job-2"
+                             :title "Job completed"))
+                 :jobs (list :items
+                             (list (list :id "job-1" :state :running :role :tool
+                                         :activity "build")
+                                   (list :id "job-2" :state :completed :role :tool)
+                                   (list :id "job-3" :state :running :role :tool))))))
+        (calls (list nil)))
+    (test-call-with-function-replacements
+     (list (list 'desktop-subscription-call
+                 (desktop-conversation-tests--native-reply calls)))
+     (lambda ()
+       (desktop-operations-tests--with-pair
+        subscription
+        (lambda (view operations)
+          (labels ((part (card name class)
+                     (desktop-conversation-tests--part card name class))
+                   (drain ()
+                     (desktop-conversation-tests--drain-both view operations))
+                   (click (card name)
+                     (desktop-conversation-tests--click (part card name "Button")))
+                   (sensitive-p (card name)
+                     (gtk:widget-sensitive-p (part card name "Button")))
+                   (count-of (command)
+                     (count command (first calls) :key #'first)))
+            (let ((running  (desktop-conversation-tests--card view 1))
+                  (rejected (desktop-conversation-tests--card view 2))
+                  (finished (desktop-conversation-tests--card view 3)))
+              (desktop-operations-tests--check
+               (and running rejected finished)
+               "live jobs follow the latest user turn and the completion keeps its place")
+              (desktop-operations-tests--check
+               (and (search "running"
+                            (gtk:label-text (part running "desktop-activity-summary" "Label")))
+                    (not (gtk:widget-visible-p
+                          (part running "desktop-activity-detail" "Label")))
+                    (null (first calls)))
+               "a collapsed job card is one line and fetches nothing")
+              (click running "desktop-activity-details")
+              (drain)
+              (desktop-operations-tests--check
+               (and (equal '(:job-transcript "job-1" :output :text :offset 0 :limit 4096)
+                           (first (first calls)))
+                    (eql 1 (length (first calls)))
+                    (equal "transcript text"
+                           (gtk:label-text
+                            (part running "desktop-activity-detail" "Label"))))
+               "expansion requests one bounded transcript page")
+              (setf (gtk:editable-text (part running "desktop-activity-steer-input" "Entry"))
+                    "keep going")
+              (click running "desktop-activity-steer")
+              (click running "desktop-activity-steer")
+              (desktop-operations-tests--check
+               (and (eql 1 (count-of :job-send))
+                    (equal '(:job-send "job-1" "keep going")
+                           (first (first calls)))
+                    (not (sensitive-p running "desktop-activity-steer"))
+                    (sensitive-p running "desktop-activity-cancel"))
+               "a pending steer disables only steering and repeats send nothing")
+              (drain)
+              (click running "desktop-activity-steer")
+              (desktop-operations-tests--check
+               (and (eql 1 (count-of :job-send))
+                    (not (sensitive-p running "desktop-activity-steer")))
+               "an acknowledged steer stays disabled")
+              (click running "desktop-activity-cancel")
+              (desktop-operations-tests--check
+               (and (zerop (count-of :job-cancel))
+                    (equal "Confirm cancel"
+                           (gtk:button-label (part running "desktop-activity-cancel" "Button"))))
+               "the first cancel click asks for confirmation")
+              (click running "desktop-activity-cancel")
+              (click running "desktop-activity-cancel")
+              (desktop-operations-tests--check
+               (and (eql 1 (count-of :job-cancel))
+                    (not (sensitive-p running "desktop-activity-cancel")))
+               "a confirmed cancel is sent once")
+              (drain)
+              (desktop-operations-tests--check
+               (and (not (sensitive-p running "desktop-activity-cancel"))
+                    (not (sensitive-p running "desktop-activity-steer")))
+               "an acknowledged cancel disables both actions")
+              (setf (gtk:editable-text (part rejected "desktop-activity-steer-input" "Entry"))
+                    "try")
+              (click rejected "desktop-activity-steer")
+              (drain)
+              (desktop-operations-tests--check
+               (and (sensitive-p rejected "desktop-activity-steer")
+                    (sensitive-p rejected "desktop-activity-cancel"))
+               "a refused steer can be retried")
+              (desktop-operations-tests--check
+               (and (not (sensitive-p finished "desktop-activity-steer"))
+                    (not (sensitive-p finished "desktop-activity-cancel")))
+               "a terminal job disables steering and cancellation")))))))
+    nil))
+
+(-> test-desktop-chat-plan-card () null)
+(defun test-desktop-chat-plan-card ()
+  "The plan card follows the latest user turn, updates in place and bounds its text."
+  (let ((subscription
+          (desktop-conversation-tests--subscription
+           :snapshot
+           '(:entries ((:sequence 1 :kind :message :id "record:1" :role :user :text "a")
+                       (:sequence 2 :kind :message :id "record:2" :role :assistant :text "b")
+                       (:sequence 3 :kind :message :id "record:3" :role :user :text "c")
+                       (:sequence 4 :kind :message :id "record:4" :role :assistant
+                        :text "d"))))))
+    (desktop-conversation-tests--with-view
+     subscription
+     (lambda (view)
+       (let* ((history   (desktop-conversation-view-history-list view))
+              (first-row (gtk:list-box-get-row-at-index history 0))
+              (huge      (make-string 10000 :initial-element #\x))
+              (steps     (loop repeat 30
+                               collect (list :id "step-1" :text huge :status :pending))))
+         (setf (desktop-subscription-plan subscription)
+               (list :objective huge :steps steps))
+         (desktop-conversation-view--render view)
+         (let* ((card    (desktop-conversation-tests--card view 3))
+                (summary (desktop-conversation-tests--part
+                          card "desktop-activity-summary" "Label")))
+           (desktop-conversation-tests--check
+            (and card
+                 (eql 5 (desktop-conversation-tests--history-row-count view))
+                 (desktop-conversation-tests--same-widget-p
+                  first-row (gtk:list-box-get-row-at-index history 0)))
+            "the plan card sits after the latest user turn and keeps message rows")
+           (desktop-conversation-tests--check
+            (equal "Plan 0 of 30 complete" (gtk:label-text summary))
+            "the collapsed plan is one summary line")
+           (desktop-conversation-tests--click
+            (desktop-conversation-tests--part card "desktop-activity-details" "Button"))
+           (let ((detail (gtk:label-text
+                          (desktop-conversation-tests--part
+                           card "desktop-activity-detail" "Label"))))
+             (desktop-conversation-tests--check
+              (and (<= (length detail) 4000)
+                   (<= (length (subseq detail 0 (position #\Newline detail))) 500))
+              "plan objective and steps are bounded by the semantic limits"))
+           (setf (desktop-subscription-plan subscription)
+                 (list :objective "Ship"
+                       :steps '((:id "step-1" :text "one" :status :done)
+                                (:id "step-2" :text "two" :status :doing))))
+           (desktop-conversation-view--render view)
+           (desktop-conversation-tests--check
+            (and (desktop-conversation-tests--same-widget-p
+                  card (desktop-conversation-tests--card view 3))
+                 (eql 5 (desktop-conversation-tests--history-row-count view))
+                 (equal "Plan 1 of 2 complete" (gtk:label-text summary)))
+            "a changed plan updates the same card in place")
+           (setf (desktop-subscription-plan subscription)
+                 '(:objective "Ship"
+                   :steps ((:id "step-1" :text "one" :status :done))))
+           (desktop-conversation-view--render view)
+           (desktop-conversation-tests--check
+            (and (search "Activity" (gtk:label-text summary))
+                 (not (gtk:widget-visible-p
+                       (desktop-conversation-tests--part
+                        card "desktop-activity-details" "Button"))))
+            "a completed plan points to Activity instead of staying expanded")
+           (setf (desktop-subscription-plan subscription) '(:objective "" :steps nil))
+           (desktop-conversation-view--render view)
+           (desktop-conversation-tests--check
+            (eql 4 (desktop-conversation-tests--history-row-count view))
+            "an empty plan shows no card"))))))
+  nil)
+
+(-> test-desktop-chat-plan-refresh () null)
+(defun test-desktop-chat-plan-refresh ()
+  "A changed plan activity entry fetches the native plan once."
+  (let ((subscription
+          (desktop-conversation-tests--subscription
+           :snapshot
+           '(:entries ((:sequence 1 :kind :message :id "record:1" :role :user :text "a")
+                       (:sequence 2 :kind :plan :id "tool:c1" :title "plan.update"
+                        :summary "requested")))))
+        (calls (list nil)))
+    (setf (desktop-subscription-plan subscription)
+          '(:objective "Old" :steps ((:id "a" :text "one" :status :doing))))
+    (test-call-with-function-replacements
+     (list (list 'desktop-subscription-call
+                 (desktop-conversation-tests--native-reply calls)))
+     (lambda ()
+       (desktop-conversation-tests--with-view
+        subscription
+        (lambda (view)
+          (desktop-conversation-tests--check
+           (null (first calls))
+           "the first render trusts the snapshot plan")
+          (desktop-projection-reset
+           (desktop-conversation-view-projection view)
+           '(:sequence 5
+             :entries ((:sequence 1 :kind :message :id "record:1" :role :user :text "a")
+                       (:sequence 2 :kind :plan :id "tool:c1" :title "plan.update"
+                        :summary "completed"))))
+          (desktop-conversation-view--render view)
+          (desktop-main-loop-dispatcher-drain
+           (desktop-conversation-view-dispatcher view))
+          (desktop-conversation-view--render view)
+          (desktop-conversation-tests--check
+           (and (equal '((:plan)) (first calls))
+                (equal "Refreshed"
+                       (getf (desktop-subscription-plan subscription) :objective)))
+           "a changed plan entry fetches the plan once")))))
+    nil))
+
+(-> test-desktop-chat-activity-cards () null)
+(defun test-desktop-chat-activity-cards ()
+  "Tool and memory entries are collapsed cards that expand in place without calls."
+  (let ((subscription
+          (desktop-conversation-tests--subscription
+           :snapshot
+           '(:entries ((:sequence 1 :kind :message :id "record:1" :role :user :text "a")
+                       (:sequence 2 :kind :tool :id "tool:c1" :title "read-file"
+                        :summary "completed" :detail "Arguments: path")
+                       (:sequence 3 :kind :memory :id "record:3" :title "Memory recalled"
+                        :summary "2 facts, 0 changes")))))
+        (calls (list nil)))
+    (test-call-with-function-replacements
+     (list (list 'desktop-subscription-call
+                 (desktop-conversation-tests--native-reply calls)))
+     (lambda ()
+       (desktop-conversation-tests--with-view
+        subscription
+        (lambda (view)
+          (let* ((tool   (desktop-conversation-tests--card view 1))
+                 (memory (desktop-conversation-tests--card view 2))
+                 (detail (desktop-conversation-tests--part
+                          tool "desktop-activity-detail" "Label")))
+            (desktop-conversation-tests--check
+             (and (equal "read-file completed"
+                         (gtk:label-text
+                          (desktop-conversation-tests--part
+                           tool "desktop-activity-summary" "Label")))
+                  (not (gtk:widget-visible-p detail)))
+             "a collapsed tool card is a one-line summary")
+            (desktop-conversation-tests--click
+             (desktop-conversation-tests--part tool "desktop-activity-details" "Button"))
+            (desktop-conversation-tests--check
+             (and (gtk:widget-visible-p detail)
+                  (equal "Arguments: path" (gtk:label-text detail))
+                  (null (first calls)))
+             "expansion shows the bounded semantic detail locally")
+            (desktop-conversation-tests--check
+             (not (gtk:widget-visible-p
+                   (desktop-conversation-tests--part
+                    memory "desktop-activity-details" "Button")))
+             "a card without detail offers nothing to expand"))))))
+    nil))
+
+(-> test-desktop-chat-context-labels () null)
+(defun test-desktop-chat-context-labels ()
+  "Goal, context usage and delegated work show near the composer only when present."
+  (let ((subscription
+          (desktop-conversation-tests--subscription
+           :snapshot
+           '(:client-state (:goal (:objective "Ship feature" :status :active)
+                            :usage (:context-used 50 :context-limit 200
+                                    :context-measured-p t)
+                            :live-job-count 2)))))
+    (desktop-conversation-tests--with-view
+     subscription
+     (lambda (view)
+       (let* ((widget (desktop-widget-find-by-name
+                       (desktop-conversation-view-widget view)
+                       "desktop-context-label"))
+              (label  (desktop-widget-as widget "Label")))
+         (desktop-conversation-tests--check
+          (and (gtk:widget-visible-p label)
+               (search "Ship feature" (gtk:label-text label))
+               (search "25%" (gtk:label-text label))
+               (search "2 delegated" (gtk:label-text label)))
+          "relevant goal, usage and delegated work are labelled")
+         (desktop-projection-reset
+          (desktop-conversation-view-projection view)
+          '(:sequence 1 :client-state (:title "Chat" :live-job-count 0
+                                       :usage (:context-measured-p nil))))
+         (desktop-conversation-view--render view)
+         (desktop-conversation-tests--check
+          (not (gtk:widget-visible-p label))
+          "nothing relevant hides the label")))))
+  nil)
+
+(-> test-desktop-chat-approval-reconnect () null)
+(defun test-desktop-chat-approval-reconnect ()
+  "Inline approval decisions wait for the reconnect snapshot and settle once."
+  (let ((subscription
+          (desktop-conversation-tests--subscription
+           :snapshot
+           '(:avatar :acting
+             :pending-approval (:id "approval-1" :title "Run"
+                                :options ((:value "allow" :description "Allow"))))))
+        (calls (list nil)))
+    (test-call-with-function-replacements
+     (list (list 'desktop-subscription-call
+                 (lambda (subscription command &rest arguments)
+                   (declare (ignore subscription))
+                   (push (cons command arguments) (first calls))
+                   (list :accepted-p t))))
+     (lambda ()
+       (desktop-operations-tests--with-pair
+        subscription
+        (lambda (view operations)
+          (let ((projection (desktop-conversation-view-projection view))
+                (options    (desktop-operations-view-approval-options operations)))
+            (desktop-projection-note-disconnected projection)
+            (desktop-conversation-view--render view)
+            (desktop-operations-view-answer operations "approval-1" "allow")
+            (desktop-conversation-tests--drain-both view operations)
+            (desktop-operations-tests--check
+             (and (not (gtk:widget-sensitive-p options))
+                  (null (first calls)))
+             "decisions stay disabled until the reconnect snapshot arrives")
+            (desktop-projection-reset
+             projection
+             '(:sequence 9
+               :pending-approval (:id "approval-1" :title "Run"
+                                  :options ((:value "allow" :description "Allow")))))
+            (desktop-conversation-view--render view)
+            (desktop-operations-tests--check
+             (gtk:widget-sensitive-p options)
+             "the authoritative snapshot enables the decision")
+            (desktop-operations-view-answer operations "approval-1" "allow")
+            (desktop-operations-view-answer operations "approval-1" "allow")
+            (desktop-conversation-tests--drain-both view operations)
+            (desktop-operations-tests--check
+             (eql 1 (length (first calls)))
+             "repeated decisions send one answer")
+            (desktop-projection-apply
+             projection '(:approval-settled :id "approval-1" :sequence 10))
+            (desktop-conversation-view--render view)
+            (desktop-operations-tests--check
+             (eq :idle (getf (desktop-projection-state projection) :avatar))
+             "settlement leaves the waiting avatar"))))))
+    nil))
+
+(-> test-desktop-chat-activity-preserves-reading () null)
+(defun test-desktop-chat-activity-preserves-reading ()
+  "A new activity card flags unread content without moving a paused reader or draft."
+  (let ((subscription
+          (desktop-conversation-tests--subscription
+           :snapshot
+           '(:entries ((:sequence 1 :kind :message :id "record:1" :role :user :text "a")
+                       (:sequence 2 :kind :message :id "record:2" :role :assistant
+                        :text "b"))))))
+    (desktop-conversation-tests--with-view
+     subscription
+     (lambda (view)
+       (let* ((history    (desktop-conversation-view-history-list view))
+              (adjustment (desktop-conversation-tests--adjustment view))
+              (buffer     (desktop-conversation-view-composer-buffer view))
+              (first-row  (gtk:list-box-get-row-at-index history 0)))
+         (setf (gtk:adjustment-page-size adjustment) 100.0d0
+               (gtk:adjustment-upper adjustment) 400.0d0
+               (gtk:text-buffer-text buffer) "unsent draft")
+         (desktop-chat-follow-install view)
+         (desktop-conversation-view--scroll-history-to-end view :force t)
+         (setf (gtk:adjustment-value adjustment) 40.0d0)
+         (setf (desktop-subscription-plan subscription)
+               '(:objective "Ship" :steps ((:id "a" :text "one" :status :doing))))
+         (desktop-conversation-view--render view)
+         (desktop-conversation-tests--check
+          (and (desktop-conversation-tests--card view 1)
+               (desktop-conversation-tests--same-widget-p
+                first-row (gtk:list-box-get-row-at-index history 0))
+               (= 40.0d0 (gtk:adjustment-value adjustment))
+               (not (desktop-chat-following-p view))
+               (gethash view *desktop-chat-unread*)
+               (equal "unsent draft" (gtk:text-buffer-text buffer)))
+          "a card keeps rows, scroll pause, unread feedback and the draft")))))
+  nil)

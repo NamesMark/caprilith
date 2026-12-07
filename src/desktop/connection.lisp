@@ -61,6 +61,10 @@
     :accessor      desktop-subscription-immutable-p
     :type          boolean
     :documentation "Whether subsequent attachments withhold desktop evaluation and mutation.")
+   (plan
+    :initform      nil
+    :accessor      desktop-subscription-plan
+    :documentation "The workspace plan read with the latest snapshot, on the frontend thread.")
    (capture-service
     :initarg       :capture-service
     :initform      nil
@@ -123,7 +127,8 @@
           (desktop-subscription--snapshot-value connection :conversations))
          (jobs         (desktop-subscription--snapshot-value connection :jobs))
          (settings     (desktop-subscription--snapshot-value connection :settings))
-         (models       (desktop-subscription--snapshot-value connection :models)))
+         (models       (desktop-subscription--snapshot-value connection :models))
+         (plan         (desktop-subscription--snapshot-value connection :plan)))
     (list :sequence           (getf fields :sequence)
           :record-sequence    (getf fields :record-sequence)
           :channel-id         (channel-subscription-identifier subscription)
@@ -138,7 +143,8 @@
           :channel-state      state
           :connection-state   :ready
           :client-state       client-state
-          :conversations      conversations)))
+          :conversations      conversations
+          :plan               plan)))
 
 (-> desktop-subscription--install
     (desktop-subscription world-terminal-client-connection) boolean)
@@ -295,7 +301,9 @@ service."
           (projection (desktop-subscription-projection subscription)))
       (desktop-subscription--dispatch
        subscription
-       (lambda () (desktop-projection-reset projection snapshot)))))
+       (lambda ()
+         (setf (desktop-subscription-plan subscription) (getf snapshot :plan))
+         (desktop-projection-reset projection snapshot)))))
   nil)
 
 (defmethod channel-subscription-reconnect-unexpected
