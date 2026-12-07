@@ -32,7 +32,8 @@
           :channel-id             (getf snapshot :channel-id)
           :conversation-id        (getf snapshot :conversation-id)
           :conversation-title     (getf snapshot :conversation-title)
-          :messages               (copy-tree (getf snapshot :messages))
+          :messages               (remove-if-not #'desktop-projection--message-p
+                                         (copy-tree (getf snapshot :messages)))
           :streaming-text         ""
           :turn-active-p          nil
           :pending-approval       (copy-tree pending)
@@ -152,6 +153,11 @@ The state carries the sequence cursor, metadata, :messages, :streaming-text,
            (setf (getf state :avatar) avatar))))))
   state)
 
+(-> desktop-projection--message-p (t) boolean)
+(defun desktop-projection--message-p (entry)
+  "Return whether ENTRY is a chat message, the only kind the legacy view renders."
+  (and (consp entry) (member (getf entry :kind) '(nil :message)) t))
+
 (-> desktop-projection--apply-event (list keyword list integer) list)
 (defun desktop-projection--apply-event (state kind fields sequence)
   "Apply one validated event KIND with FIELDS and SEQUENCE to STATE."
@@ -161,13 +167,13 @@ The state carries the sequence cursor, metadata, :messages, :streaming-text,
       (:record
        (when-let ((entry (application-client-conversation-history--record
                           (getf fields :record))))
-         (setf (getf next :messages)
-               (append (getf next :messages) (list entry)))
-         (when (and (eq (getf entry :kind) :message)
-                    (eq (getf entry :role) :assistant)
-                    (getf next :turn-active-p))
-           (setf (getf next :turn-active-p) nil
-                 (getf next :streaming-text) ""))))
+         (when (desktop-projection--message-p entry)
+           (setf (getf next :messages)
+                 (append (getf next :messages) (list entry)))
+           (when (and (eq (getf entry :role) :assistant)
+                      (getf next :turn-active-p))
+             (setf (getf next :turn-active-p) nil
+                   (getf next :streaming-text) "")))))
       (:text
        (let ((delta (getf fields :delta)))
          (setf (getf next :streaming-text)

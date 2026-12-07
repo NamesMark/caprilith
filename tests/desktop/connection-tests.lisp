@@ -305,7 +305,7 @@ removes mutable self tools."
   "The fresh history page ends at the greeting boundary so a concurrent record drains once."
   (let* ((snapshot-record  '(:sequence 1 :kind :message :role :user :text "snapshot"))
          (late-record      '(:message :seq 6 :role :assistant :content "late"))
-         (projected-late   '(:sequence 6 :kind :message :role :assistant :text "late"))
+         (projected-late   '(:sequence 6 :kind :message :id "record:6" :role :assistant :text "late"))
          (state            '(:world-terminal-status :state :idle
                              :conversation-id "conversation"
                              :conversation-title "Conversation"))
@@ -516,7 +516,7 @@ removes mutable self tools."
        (setf (channel-subscription-connection original)
              (desktop-connection-tests--connection nil))
        (desktop-projection-reset original-projection
-                                 (list :sequence 1 :messages '((:old))))
+                                 (list :sequence 1 :messages '((:sequence 1 :kind :message :role :user :text "old"))))
        (desktop-projection-reset replacement-projection (list :sequence 1))
        (let ((original-before (desktop-projection-state original-projection)))
          (test-call-with-function-replacements
@@ -568,7 +568,7 @@ removes mutable self tools."
               (failed-connection (desktop-connection-tests--connection nil)))
          (setf (channel-subscription-connection failed-original) failed-connection)
          (desktop-projection-reset failed-projection
-                                   (list :sequence 1 :messages '((:old))))
+                                   (list :sequence 1 :messages '((:sequence 1 :kind :message :role :user :text "old"))))
          (let ((failed-before (desktop-projection-state failed-projection)))
            (test-call-with-function-replacements
             (list

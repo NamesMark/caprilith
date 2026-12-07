@@ -8,7 +8,7 @@
   (let ((projection   (desktop-projection-create))
         (stale-record (list :message :seq 1 :role :user :content "stale"))
         (new-record   (list :message :seq 2 :role :assistant :content "new"))
-        (projected    (list :sequence 2 :kind :message :role :assistant
+        (projected    (list :sequence 2 :kind :message :id "record:2" :role :assistant
                            :text "new")))
     (desktop-projection-reset projection (list :sequence 10))
     (test-assert
@@ -179,8 +179,16 @@
            (labels   (mapcar #'desktop-conversation-view--message-label messages)))
       (test-assert (eql 3 (length messages))
                    "only user and assistant messages enter chat history")
+      (desktop-projection-reset
+       projection
+       (list :sequence 0
+             :messages (list (list :sequence 6 :kind :tool :id "tool:call-1" :title "shell.run")
+                             (first messages))))
+      (test-assert (equal (list (first messages))
+                          (getf (desktop-projection-state projection) :messages))
+                   "a snapshot's activity entries stay out of the message list")
       (test-assert
-       (equal '(:sequence 1 :kind :message :role :user
+       (equal '(:sequence 1 :kind :message :id "record:1" :role :user
                 :text "Describe [Image #1]."
                 :images ((:label "Image attachment")))
               (first messages))
@@ -188,7 +196,8 @@
       (test-assert (equal "Image attachment" (second labels))
                    "an image-only message has a visible image label")
       (test-assert
-       (equal '(:sequence 3 :kind :message :role :assistant :text "The answer")
+       (equal '(:sequence 3 :kind :message :id "record:3" :role :assistant
+                :text "The answer")
               (third messages))
        "an assistant provider message becomes chat text")
       (dolist (label labels)
