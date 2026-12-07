@@ -1573,3 +1573,59 @@ unfinished" :sequence 4))
                          (gtk:list-box-get-row-at-index history 1))))
             "reordered entries rebuild the rows in the new order"))))))
   nil)
+
+(-> test-desktop-chat-stream-without-record () null)
+(defun test-desktop-chat-stream-without-record ()
+  "A turn that ends without a durable answer removes only its streamed row."
+  (let ((subscription
+          (desktop-conversation-tests--subscription
+           :snapshot '(:entries ((:sequence 1 :kind :message :id "record:1"
+                                  :role :user :text "question")
+                                 (:sequence 2 :kind :message :id "record:2"
+                                  :role :assistant :text "earlier"))))))
+    (desktop-conversation-tests--with-view
+     subscription
+     (lambda (view)
+       (let* ((projection (desktop-conversation-view-projection view))
+              (history    (desktop-conversation-view-history-list view))
+              (adjustment (desktop-conversation-tests--adjustment view))
+              (buffer     (desktop-conversation-view-composer-buffer view))
+              (first-row  (gtk:list-box-get-row-at-index history 0))
+              (second-row (gtk:list-box-get-row-at-index history 1)))
+         (setf (gtk:adjustment-page-size adjustment) 100.0d0
+               (gtk:adjustment-upper adjustment) 400.0d0
+               (gtk:text-buffer-text buffer) "unsent draft")
+         (desktop-chat-follow-install view)
+         (desktop-conversation-view--scroll-history-to-end view :force t)
+         (setf (gtk:adjustment-value adjustment) 40.0d0)
+         (desktop-projection-apply
+          projection (list :text :delta "partial" :sequence 3))
+         (desktop-conversation-view--render view)
+         (desktop-conversation-tests--check
+          (and (eql 3 (desktop-conversation-tests--history-row-count view))
+               (desktop-widget-find-by-name
+                (gtk:list-box-get-row-at-index history 2)
+                "desktop-chat-streaming"))
+          "the stream renders as a keyed row")
+         (desktop-projection-apply
+          projection (list :work-finished :kind :turn :idle-p t :sequence 4))
+         (desktop-conversation-view--render view)
+         (desktop-conversation-tests--check
+          (eql 2 (desktop-conversation-tests--history-row-count view))
+          "the matching turn finish removes the stale stream row")
+         (desktop-conversation-tests--check
+          (and (null (gtk:list-box-get-row-at-index history 2))
+               (desktop-conversation-tests--same-widget-p
+                first-row (gtk:list-box-get-row-at-index history 0))
+               (desktop-conversation-tests--same-widget-p
+                second-row (gtk:list-box-get-row-at-index history 1))
+               (null (desktop-widget-find-by-name
+                      (desktop-conversation-view-widget view)
+                      "desktop-chat-streaming")))
+          "durable rows stay and no streaming surface remains")
+         (desktop-conversation-tests--check
+          (and (= 40.0d0 (gtk:adjustment-value adjustment))
+               (not (desktop-chat-following-p view))
+               (equal "unsent draft" (gtk:text-buffer-text buffer)))
+          "scroll pause and draft survive the removal")))))
+  nil)
