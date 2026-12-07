@@ -23,6 +23,24 @@ normal startup. The active 0.67.66 heap was not restarted. History, saved
 generations, and the original pointer archived as
 =current-image-commit.retired-17c014d8.sexp= are available for recovery.
 
+** Full-width focused desktop chat
+
+- Problem: the centered 960-pixel companion column also constrained focused
+  chat in maximized and fullscreen windows. The user prefers the large
+  character in the normal view and more conversation space when focused.
+- Behavior: focused chat uses 12-pixel outer gutters at every window width.
+  The focus control updates the gutters immediately. Showing the character
+  restores the centered companion column without changing its size policy.
+- Scope and location: two definitions in desktop private image commit
+  =ed558088-0aae-484c-a990-61c45e64b8b9=. No tracked runtime source changes.
+- Verification: eight GTK margin cases passed at widths 700, 1300, 1920 and
+  2560, covering both focus states. The live focus control expanded the
+  conversation from 920 by 495 to 1854 by 913 in the current 1920-wide
+  window. The return toggle restored the companion column and the draft
+  was preserved. Clean-process replay passed with zero skipped definitions.
+- Removal condition: retire these overrides when tracked focused-chat layout
+  provides equivalent allocation and immediate toggle behavior.
+
 ** Stable private desktop form input
 
 - Problem: nested source strings caused reader errors during live edits. A
