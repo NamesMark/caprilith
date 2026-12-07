@@ -265,7 +265,8 @@ The row is named by the event SEQUENCE that began the stream."
        (setf next (desktop-projection--apply-channel-state
                    next (getf fields :state))))
       (:work-finished
-       (setf next (desktop-projection--end-stream next))
+       (when (eq (getf fields :kind) :turn)
+         (setf next (desktop-projection--end-stream next)))
        (if (getf fields :idle-p)
            (progn
              (setf (getf next :status) :idle)

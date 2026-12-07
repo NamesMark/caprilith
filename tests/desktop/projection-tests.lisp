@@ -322,6 +322,32 @@
                    "a stale update does not overwrite the newest content")))
   nil)
 
+(-> test-desktop-projection-keeps-stream-for-submission-finish () null)
+(defun test-desktop-projection-keeps-stream-for-submission-finish ()
+  "Only a finished turn clears a live streaming row."
+  (let ((projection (desktop-projection-create)))
+    (flet ((streaming-rows ()
+             (remove-if-not (lambda (entry) (getf entry :streaming-p))
+                            (getf (desktop-projection-state projection) :entries))))
+      (desktop-projection-reset projection (list :sequence 0))
+      (desktop-projection-apply projection (list :text :delta "Live" :sequence 1))
+      (desktop-projection-apply
+       projection (list :work-finished :kind :submission :idle-p nil :sequence 2))
+      (test-assert (and (eql 1 (length (streaming-rows)))
+                        (equal "Live" (getf (first (streaming-rows)) :text)))
+                   "a finished submission keeps the live row")
+      (test-assert (equal "Live" (getf (desktop-projection-state projection)
+                                       :streaming-text))
+                   "a finished submission keeps the streamed text")
+      (desktop-projection-apply
+       projection (list :work-finished :kind :turn :idle-p t :sequence 3))
+      (test-assert (null (streaming-rows))
+                   "the finished turn clears the live row")
+      (test-assert (equal "" (getf (desktop-projection-state projection)
+                                   :streaming-text))
+                   "the finished turn clears the streamed text")))
+  nil)
+
 (-> test-desktop-projection-clears-completed-stream () null)
 (defun test-desktop-projection-clears-completed-stream ()
   "A completed turn clears its streamed text without duplicating the answer."
