@@ -300,6 +300,28 @@
                      "a provider record without recall adds no memory entry"))))
   nil)
 
+(-> test-desktop-projection-ignores-stale-entry-update () null)
+(defun test-desktop-projection-ignores-stale-entry-update ()
+  "A late older update never overwrites a newer one and the entry keeps its place."
+  (let ((projection (desktop-projection-create))
+        (message    (list :message :seq 15 :time 100 :role :user :content "between"))
+        (finished   (list :tool-result :seq 30 :time 101 :call-id "call-1"
+                          :tool "shell.run" :status :ok))
+        (stale      (list :tool-result :seq 20 :time 102 :call-id "call-1"
+                          :tool "shell.run" :status :error)))
+    (desktop-projection-reset projection (list :sequence 0))
+    (loop for record in (list (desktop-projection-tests--tool-call 10) message finished stale)
+          for sequence from 1
+          do (desktop-projection-apply
+              projection (list :record :record record :sequence sequence)))
+    (let ((entries (getf (desktop-projection-state projection) :entries)))
+      (test-assert (equal '("tool:call-1" "record:15") (mapcar (lambda (entry) (getf entry :id))
+                                                               entries))
+                   "the tool entry keeps one identifier and its chronological position")
+      (test-assert (equal "completed" (getf (first entries) :summary))
+                   "a stale update does not overwrite the newest content")))
+  nil)
+
 (-> test-desktop-projection-clears-completed-stream () null)
 (defun test-desktop-projection-clears-completed-stream ()
   "A completed turn clears its streamed text without duplicating the answer."

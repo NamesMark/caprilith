@@ -16,8 +16,9 @@
 (defun desktop-projection--upsert-entry (state entry)
   "Return STATE with ENTRY placed by :id in :sequence order.
 
-A later entry with a known :id replaces its fields but keeps the first :sequence,
-so correlated activity updates in place. An entry that is not newer is ignored."
+A newer entry with a known :id replaces its fields but keeps the first :sequence,
+so correlated activity updates in place. :revision records the newest accepted
+sequence, so a late older update is ignored."
   (let ((id       (and (consp entry) (getf entry :id)))
         (sequence (and (consp entry) (getf entry :sequence))))
     (unless (and (stringp id) (integerp sequence))
@@ -32,9 +33,10 @@ so correlated activity updates in place. An entry that is not newer is ignored."
                                 entries)))
            (setf (getf next :entries)
                  (append (ldiff entries tail) (list entry) tail))))
-        ((> sequence (getf existing :sequence))
+        ((> sequence (or (getf existing :revision) (getf existing :sequence)))
          (let ((merged (copy-list entry)))
-           (setf (getf merged :sequence) (getf existing :sequence))
+           (setf (getf merged :sequence) (getf existing :sequence)
+                 (getf merged :revision) sequence)
            (setf (getf next :entries) (substitute merged existing entries)))))
       next)))
 
