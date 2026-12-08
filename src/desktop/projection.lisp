@@ -86,6 +86,7 @@ sequence, so a late older update is ignored."
                   :avatar                 avatar
                   :approval-return-avatar (and pending prior-avatar)
                   :credentials-rejected-p nil
+                  :failed-submission-id   nil
                   :submission-ids         nil))))
 
 (-> desktop-projection-create () desktop-projection)
@@ -117,7 +118,7 @@ conversation metadata, :entries, :pending-approval, :jobs, :settings,
 The state carries the sequence cursor, metadata, :entries, :streaming-text,
 :turn-active-p, :pending-approval, :jobs, :settings, :models, :channel-state,
 :client-state, :conversations, :connection-state, :status, :avatar,
-:credentials-rejected-p and :submission-ids."
+:credentials-rejected-p, :failed-submission-id and :submission-ids."
   (with-lock-held ((desktop-projection-lock projection))
     (copy-tree (desktop-projection-contents projection))))
 
@@ -200,14 +201,20 @@ looked up without interning anything the world sent."
 
 (-> desktop-projection--apply-channel-state (list t) list)
 (defun desktop-projection--apply-channel-state (state payload)
-  "Apply a channel-state PAYLOAD to STATE and return STATE."
+  "Apply a channel-state PAYLOAD to STATE and return STATE.
+
+The world sends its status snapshot tagged with :WORLD-TERMINAL-STATUS before
+the properties, so an odd-length payload is read without its tag."
   (setf (getf state :channel-state) payload)
-  (let ((connection (and (listp payload) (getf payload :connection-state)))
-        (reported   (cond
-                      ((keywordp payload)
-                       payload)
-                      ((listp payload)
-                       (getf payload :state)))))
+  (let* ((fields     (if (and (consp payload) (oddp (length payload)))
+                         (rest payload)
+                         payload))
+         (connection (and (listp fields) (getf fields :connection-state)))
+         (reported   (cond
+                       ((keywordp payload)
+                        payload)
+                       ((listp fields)
+                        (getf fields :state)))))
     (when connection
       (setf (getf state :connection-state) connection))
     (cond
@@ -305,8 +312,12 @@ The row is named by the event SEQUENCE that began the stream."
        (setf next (desktop-projection--apply-channel-state
                    next (getf fields :state))))
       (:work-finished
-       (when (eq (getf fields :kind) :turn)
+       (when (member (getf fields :kind) '(:turn :message))
          (setf next (desktop-projection--end-stream next)))
+       (when (eq (getf fields :kind) :message)
+         (setf (getf next :failed-submission-id)
+               (and (eq (getf fields :outcome) :failed)
+                    (getf (getf fields :submission) :id))))
        (if (getf fields :idle-p)
            (progn
              (setf (getf next :status) :idle)

@@ -175,6 +175,7 @@
   recovery-update
   (settings-function (constantly nil))
   (world-retry nil)
+  (last-submission nil)
   (recovery-pending nil)
   (progress nil)
   (progress-watched-p nil))
@@ -514,11 +515,15 @@ job identifier and is called only after a second, confirming click."
 (defparameter +desktop-chat-progress-interval-ms+ 1000
   "How often a busy turn's silence is measured again.")
 
+(defparameter +desktop-chat-quote-limit+ 60
+  "The most characters of a failed message quoted in its recovery note.")
+
 (defparameter +desktop-chat-recovery-buttons+
   '((:copy-command "Copy command" "Copy the command that starts Autolith")
     (:retry "Retry" "Look for a running Autolith world again")
     (:settings "Model settings" "Choose the model and provider")
     (:console "Open setup console" "Sign in to the provider in a terminal")
+    (:retry-turn "Retry" "Send this message again as a new message")
     (:cancel "Cancel turn" "Stop the running turn")
     (:reconnect "Reconnect" "Attach to this channel again from a fresh snapshot"))
   "Each recovery action with its button label and tooltip, in button order.")
@@ -566,14 +571,22 @@ job identifier and is called only after a second, confirming click."
        (format nil "Add ~A credentials to use ~A. Sign in from the setup console."
                provider model)))))
 
+(-> desktop-chat--failed-text (list list) (option string))
+(defun desktop-chat--failed-text (state submission)
+  "Return SUBMISSION's text when STATE reports that this latest explicit message failed."
+  (and (equal (getf state :failed-submission-id) (getf submission :id))
+       (getf submission :text)))
+
 (-> desktop-chat-recovery
-    (list &key (:world-missing-p boolean) (:silent-seconds (option integer)))
+    (list &key (:world-missing-p boolean) (:silent-seconds (option integer))
+          (:failed-text (option string)))
     (option list))
-(defun desktop-chat-recovery (state &key world-missing-p silent-seconds)
+(defun desktop-chat-recovery (state &key world-missing-p silent-seconds failed-text)
   "Return the one recovery note STATE calls for, or NIL.
 
 The note carries :TEXT, :ACTIONS, :COMMAND-P and :ATTENTION-P. SILENT-SECONDS
-is how long a busy turn has gone without a channel event."
+is how long a busy turn has gone without a channel event, and FAILED-TEXT is
+the latest explicit message when its turn failed."
   (let ((readiness (getf (getf (getf state :client-state) :provider-readiness) :status)))
     (cond
       (world-missing-p
@@ -600,6 +613,12 @@ is how long a busy turn has gone without a channel event."
       ((eq readiness :setup-needed)
        (list :text        (desktop-chat--setup-text state)
              :actions     '(:settings :console)
+             :attention-p t))
+      (failed-text
+       (list :text        (format nil "The message \"~A\" failed. Retry sends it again as a new message."
+                                  (bounded-string (substitute #\Space #\Newline failed-text)
+                                                  :limit +desktop-chat-quote-limit+))
+             :actions     '(:retry-turn)
              :attention-p t))
       ((eq readiness :stored-unverified)
        (list :text +desktop-chat-unverified-text+)))))
@@ -1052,18 +1071,19 @@ after the read started, so only an authoritative snapshot ever replaces state."
 The native channel publishes no job lifecycle event, so a job tool's record, a
 job completion and the live-job count mark the moments a job can have changed,
 and each completed provider request, counted on the status edge, marks new
-context usage. The snapshot already
-carries every value, so the first render only records what it saw."
+context usage. A model the channel state publishes changes provider readiness.
+The snapshot already carries every value, so the first render only records
+what it saw."
   (let* ((entries      (getf state :entries))
          (subscription (desktop-conversation-view-subscription view))
          (projection   (desktop-conversation-view-projection view))
+         (channel      (let ((channel (getf state :channel-state)))
+                         (and (consp channel)
+                              (if (oddp (length channel)) (rest channel) channel))))
          (jobs         (list (remove-if-not
                               (lambda (entry) (member (getf entry :kind) '(:tool :job)))
                               entries)
-                             (let ((channel (getf state :channel-state)))
-                               (and (consp channel)
-                                    (getf (if (oddp (length channel)) (rest channel) channel)
-                                          :job-live-count)))))
+                             (getf channel :job-live-count)))
          (previous     (desktop-conversation-view-refresh-signatures view))
          (status       (getf state :status))
          (requests     (+ (getf previous :requests 0)
@@ -1075,7 +1095,7 @@ carries every value, so the first render only records what it saw."
                                         (lambda (entry) (eq (getf entry :kind) :plan))
                                         entries)
                              :jobs     jobs
-                             :state    (list jobs requests)
+                             :state    (list jobs requests (getf channel :model))
                              :status   status
                              :requests requests)))
     (setf (desktop-conversation-view-refresh-signatures view) signatures)
@@ -1138,7 +1158,9 @@ carries every value, so the first render only records what it saw."
              (desktop-chat-recovery
               state
               :world-missing-p (not (null (desktop-conversation-view-world-retry view)))
-              :silent-seconds  (and progress (- (desktop-chat--seconds) (rest progress))))
+              :silent-seconds  (and progress (- (desktop-chat--seconds) (rest progress)))
+              :failed-text     (desktop-chat--failed-text
+                                state (desktop-conversation-view-last-submission view)))
              (desktop-conversation-view-recovery-pending view)))
   nil)
 
@@ -1721,6 +1743,55 @@ keeps it because the server may still need it."
             view "The submission outcome is unknown; it was not retried."))))))
   nil)
 
+(-> desktop-conversation-view--send
+    (desktop-conversation-view list string &key (:draft (option string))
+                               (:attachment (option list)))
+    string)
+(defun desktop-conversation-view--send (view state text &key draft attachment)
+  "Submit TEXT on a worker as one new explicit submission and return its identifier.
+
+The composer clears DRAFT on admission only while it is unchanged, and the
+outcome owns ATTACHMENT. Admission releases an attached capture, so a message
+that carried one is not remembered for Retry."
+  (let ((source        (desktop-conversation-view--source view state))
+        (submission-id (make-identifier))
+        (subscription  (desktop-conversation-view-subscription view))
+        (images        (when attachment
+                         (list (getf attachment :pathname)))))
+    (setf (desktop-composer-state-submission
+           (desktop-conversation-view-composer-state view))
+          (list :id         submission-id
+                :text       text
+                :draft      draft
+                :attachment attachment)
+          (desktop-conversation-view-last-submission view)
+          (list :id submission-id :text (and (null attachment) text)))
+    (desktop-conversation-view--post-worker
+     view
+     (lambda ()
+       (desktop-conversation-view--submit-text
+        view :subscription    subscription
+             :text            text
+             :source          source
+             :image-pathnames images
+             :submission-id   submission-id)))
+    (desktop-conversation-view--render-recovery view state)
+    submission-id))
+
+(-> desktop-conversation-view-retry-turn (desktop-conversation-view) (option string))
+(defun desktop-conversation-view-retry-turn (view)
+  "Send the failed latest message again as one new submission and return its identifier.
+
+Nothing queued or in flight is sent again: a pending submission owns the
+composer, and the new identifier withdraws this Retry until its own turn ends."
+  (let* ((state (desktop-projection-state (desktop-conversation-view-projection view)))
+         (text  (desktop-chat--failed-text
+                 state (desktop-conversation-view-last-submission view))))
+    (when (and text
+               (eq (getf state :connection-state) :ready)
+               (not (desktop-conversation-view--submission-pending-p view)))
+      (desktop-conversation-view--send view state text))))
+
 (-> desktop-conversation-view-submit (desktop-conversation-view) (option string))
 (defun desktop-conversation-view-submit (view)
   "Submit the composer's trimmed draft and return its new identifier, or NIL.
@@ -1734,9 +1805,7 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
          (draft      (gtk:text-buffer-text buffer))
          (text       (string-trim '(#\Space #\Tab #\Newline #\Return) draft))
          (composer   (desktop-conversation-view-composer-state view))
-         (attachment (desktop-composer-state-attachment composer))
-         (images     (when attachment
-                       (list (getf attachment :pathname)))))
+         (attachment (desktop-composer-state-attachment composer)))
     (cond
       ((desktop-composer-state-submission composer)
        nil)
@@ -1751,24 +1820,8 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
         view "The world is unavailable. Your draft is kept locally.")
        nil)
       (t
-       (let ((source        (desktop-conversation-view--source view state))
-             (submission-id (make-identifier))
-             (subscription  (desktop-conversation-view-subscription view)))
-         (setf (desktop-composer-state-submission composer)
-               (list :id         submission-id
-                     :text       text
-                     :draft      draft
-                     :attachment attachment))
-         (desktop-conversation-view--post-worker
-          view
-          (lambda ()
-            (desktop-conversation-view--submit-text
-             view :subscription    subscription
-                  :text            text
-                  :source          source
-                  :image-pathnames images
-                  :submission-id   submission-id)))
-         submission-id)))))
+       (desktop-conversation-view--send view state text
+                                        :draft draft :attachment attachment)))))
 
 (-> desktop-conversation-view--adopt (desktop-conversation-view desktop-subscription) null)
 (defun desktop-conversation-view--adopt (view subscription)
@@ -2066,6 +2119,10 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
                  (lambda (button)
                    (declare (ignore button))
                    (desktop-conversation-view-open-console view))
+                 :retry-turn
+                 (lambda (button)
+                   (declare (ignore button))
+                   (desktop-conversation-view-retry-turn view))
                  :cancel
                  (lambda (button)
                    (declare (ignore button))

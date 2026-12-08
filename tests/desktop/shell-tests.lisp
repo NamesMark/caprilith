@@ -973,7 +973,7 @@ windows immediately; a deferred test closes them from its own later callback."
   nil)
 
 (defparameter +desktop-shell-tests-recovery-actions+
-  '(:copy-command :retry :settings :console :cancel :reconnect)
+  '(:copy-command :retry :settings :console :retry-turn :cancel :reconnect)
   "Every recovery action in button order.")
 
 (-> desktop-shell-tests--recovery-button (t keyword) t)
@@ -1380,6 +1380,182 @@ windows immediately; a deferred test closes them from its own later callback."
                "the fresh attachment clears the transport note")
               (setf (desktop-composer-state-submission composer) nil)))))))
     (test-assert (zerop submits) "recovery never resubmits chat input"))
+  nil)
+
+(-> desktop-shell-tests--finished (string keyword integer) list)
+(defun desktop-shell-tests--finished (submission-id outcome sequence)
+  "Return the live event ending message SUBMISSION-ID with OUTCOME at SEQUENCE."
+  (list :work-finished
+        :kind       :message
+        :submission (list :id submission-id :client "desktop" :source :prompt)
+        :outcome  outcome
+        :idle-p   t
+        :sequence sequence))
+
+(-> test-desktop-shell-failed-turn-retry () null)
+(defun test-desktop-shell-failed-turn-retry ()
+  "A failed message offers one explicit resubmission; setup, reconnect and newer messages win."
+  (let* ((snapshot     (desktop-shell-tests--readiness-snapshot :verified))
+         (subscription (desktop-shell-tests--subscription :snapshot snapshot))
+         (replacement  (desktop-shell-tests--subscription :snapshot snapshot))
+         (calls        nil))
+    (test-call-with-function-replacements
+     (list
+      (list 'desktop-subscription-submit
+            (lambda (subscription text &key source submission-id &allow-other-keys)
+              (declare (ignore subscription))
+              (push (list :text text :source source :id submission-id) calls)
+              submission-id))
+      (list 'desktop-subscription-switch
+            (lambda (old channel-id projection)
+              (declare (ignore old channel-id projection))
+              replacement)))
+     (lambda ()
+       (desktop-shell-tests--with-shell
+        subscription
+        (lambda (shell)
+          (let* ((widget       (desktop-shell-widget shell))
+                 (conversation (desktop-shell-conversation-view shell))
+                 (projection   (desktop-conversation-view-projection conversation))
+                 (buffer       (desktop-conversation-view-composer-buffer conversation))
+                 (retry        (desktop-shell-tests--recovery-button widget :retry-turn)))
+            (labels ((drain ()
+                       (desktop-main-loop-dispatcher-drain
+                        (desktop-conversation-view-dispatcher conversation)))
+
+                     (apply-event (event)
+                       (desktop-projection-apply projection event)
+                       (desktop-conversation-view--render conversation))
+
+                     (send (text)
+                       (setf (gtk:text-buffer-text buffer) text)
+                       (desktop-conversation-view-submit conversation)
+                       (drain)
+                       (getf (first calls) :id))
+
+                     (actions ()
+                       (desktop-shell-tests--recovery-actions widget))
+
+                     (text ()
+                       (desktop-shell-tests--recovery-text widget)))
+              (let ((first-id (send "Summarize the build log")))
+                (apply-event (desktop-shell-tests--aborted-turn
+                              "AUTOLITH::PROVIDER-RESULT-REJECTED" 1))
+                (apply-event (desktop-shell-tests--finished first-id :failed 2))
+                (desktop-shell-tests--check
+                 (equal '(:retry-turn) (actions))
+                 "a failed message offers Retry")
+                (desktop-shell-tests--check
+                 (and (search "Summarize the build log" (text))
+                      (not (search "sentinel-7d2c" (text)))
+                      (not (search "401" (text))))
+                 "the failure note names the message without the raw failure")
+                (setf (gtk:text-buffer-text buffer) "unsent idea")
+                (when retry
+                  (desktop-shell-tests--click retry)
+                  (desktop-shell-tests--click retry))
+                (drain)
+                (desktop-shell-tests--check
+                 (and (eql 2 (length calls))
+                      (equal "Summarize the build log" (getf (first calls) :text))
+                      (eq :prompt (getf (first calls) :source))
+                      (not (equal first-id (getf (first calls) :id))))
+                 "repeated Retry clicks make exactly one new explicit submission")
+                (desktop-shell-tests--check
+                 (and (equal "unsent idea" (gtk:text-buffer-text buffer))
+                      (null (actions)))
+                 "Retry keeps the new draft and offers nothing more while it runs")
+                (apply-event (desktop-shell-tests--finished (getf (first calls) :id) :failed 3))
+                (desktop-shell-tests--check
+                 (equal '(:retry-turn) (actions))
+                 "a failed retry can itself be retried once")
+                (let ((newer-id (send "Next question")))
+                  (desktop-shell-tests--check
+                   (and (eql 3 (length calls)) (null (actions)))
+                   "a newer message withdraws Retry for the older failure")
+                  (apply-event (desktop-shell-tests--finished newer-id :cancelled 4))
+                  (desktop-shell-tests--check
+                   (null (actions))
+                   "a cancelled message offers no Retry")
+                  (apply-event (desktop-shell-tests--aborted-turn
+                                "AUTOLITH::PROVIDER--AUTHENTICATION-FAILURE" 5))
+                  (apply-event (desktop-shell-tests--finished newer-id :failed 6))
+                  (desktop-shell-tests--check
+                   (equal '(:settings :console) (actions))
+                   "a rejected credential still offers setup rather than Retry")
+                  (apply-event '(:status :status :provider-request-completed :sequence 7))
+                  (desktop-shell-tests--check
+                   (equal '(:retry-turn) (actions))
+                   "the failed message is retryable once the credentials work")
+                  (desktop-projection-note-disconnected projection)
+                  (desktop-conversation-view--render conversation)
+                  (desktop-shell-tests--check
+                   (equal '(:reconnect) (actions))
+                   "a lost transport still offers Reconnect rather than Retry")
+                  (desktop-shell-tests--click
+                   (desktop-shell-tests--recovery-button widget :reconnect))
+                  (drain)
+                  (desktop-shell-tests--check
+                   (and (eq replacement (desktop-conversation-view-subscription conversation))
+                        (null (actions))
+                        (eql 3 (length calls)))
+                   "reconnect neither resubmits nor keeps a stale Retry"))
+                (desktop-conversation-view--set-attachment-state
+                 conversation (list :capture-id "capture-1" :pathname "/tmp/screen.png"))
+                (let ((image-id (send "Look at this")))
+                  (apply-event (desktop-shell-tests--finished image-id :failed 8))
+                  (desktop-shell-tests--check
+                   (null (actions))
+                   "a failed message whose image was released offers no text-only Retry"))))))))))
+  nil)
+
+(-> test-desktop-shell-readiness-follows-model () null)
+(defun test-desktop-shell-readiness-follows-model ()
+  "A model change published as channel state rereads provider readiness once."
+  (let* ((channel      '(:world-terminal-status :state :idle :model "deep-think"))
+         (subscription (desktop-shell-tests--subscription
+                        :snapshot (append (desktop-shell-tests--readiness-snapshot
+                                           :setup-needed)
+                                          (list :channel-state channel))))
+         (commands     nil))
+    (test-call-with-function-replacements
+     (list
+      (list 'desktop-subscription-call
+            (lambda (subscription command &rest arguments)
+              (declare (ignore subscription arguments))
+              (push command commands)
+              (list :result
+                    (list :outcome :ok
+                          :value   (list :model "other"
+                                         :provider-readiness
+                                         (list :status :stored-unverified)))))))
+     (lambda ()
+       (desktop-shell-tests--with-shell
+        subscription
+        (lambda (shell)
+          (let* ((widget       (desktop-shell-widget shell))
+                 (conversation (desktop-shell-conversation-view shell))
+                 (projection   (desktop-conversation-view-projection conversation)))
+            (flet ((apply-state (state sequence)
+                     (desktop-projection-apply
+                      projection
+                      (list :state :state (list* :world-terminal-status state) :sequence sequence))
+                     (desktop-conversation-view--render conversation)
+                     (desktop-main-loop-dispatcher-drain
+                      (desktop-conversation-view-dispatcher conversation))))
+              (desktop-shell-tests--check
+               (equal '(:settings :console) (desktop-shell-tests--recovery-actions widget))
+               "the selected model starts in setup")
+              (apply-state '(:state :idle :model "other") 1)
+              (desktop-shell-tests--check
+               (and (equal '(:client-state) commands)
+                    (equal "Credentials stored. The next message will verify them."
+                           (desktop-shell-tests--recovery-text widget)))
+               "a published model change rereads readiness and replaces the setup note")
+              (apply-state '(:state :active :model "other") 2)
+              (desktop-shell-tests--check
+               (equal '(:client-state) commands)
+               "a state change that keeps the model reads nothing"))))))))
   nil)
 
 (-> test-desktop-shell-stalled-turn () null)
