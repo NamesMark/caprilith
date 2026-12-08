@@ -1252,13 +1252,21 @@ windows immediately; a deferred test closes them from its own later callback."
                     (drain)
                     (desktop-shell-tests--check
                      (and (eql 3 opens)
-                          (equal '(:copy-command :retry)
+                          (equal '(:retry)
                                  (desktop-shell-tests--recovery-actions widget))
                           (gtk:widget-sensitive-p retry)
+                          (search "Could not attach to the channel"
+                                  (desktop-shell-tests--recovery-text widget))
+                          (not (search "Start one in a terminal"
+                                       (desktop-shell-tests--recovery-text widget)))
+                          (not (and command
+                                    (gtk:widget-is-visible-p command)))
+                          (not (and copy
+                                    (gtk:widget-is-visible-p copy)))
                           (equal "The channel is unavailable."
                                  (gtk:label-label
                                   (desktop-conversation-view-status-label conversation))))
-                     "a world whose channel cannot attach still offers Retry")
+                     "a channel-only attach failure offers Retry without start-world copy")
                     (setf switch-fails nil)
                     (desktop-shell-tests--click retry)
                     (when tasks
@@ -1424,7 +1432,9 @@ windows immediately; a deferred test closes them from its own later callback."
                         (desktop-conversation-view-dispatcher conversation)))
 
                      (apply-event (event)
-                       (desktop-projection-apply projection event)
+                       (desktop-projection-apply
+                        (desktop-conversation-view-projection conversation)
+                        event)
                        (desktop-conversation-view--render conversation))
 
                      (send (text)
@@ -1503,10 +1513,101 @@ windows immediately; a deferred test closes them from its own later callback."
                 (desktop-conversation-view--set-attachment-state
                  conversation (list :capture-id "capture-1" :pathname "/tmp/screen.png"))
                 (let ((image-id (send "Look at this")))
+                  (apply-event (desktop-shell-tests--aborted-turn
+                                "AUTOLITH::PROVIDER-RESULT-REJECTED" 7))
                   (apply-event (desktop-shell-tests--finished image-id :failed 8))
                   (desktop-shell-tests--check
-                   (null (actions))
-                   "a failed message whose image was released offers no text-only Retry"))))))))))
+                   (and (search "Look at this" (text))
+                        (null (actions))
+                        (null (desktop-conversation-view-attachment conversation))
+                        (not (search "Retry sends" (text)))
+                        (not (search "sentinel-7d2c" (text)))
+                        (not (search "401" (text))))
+                   "an image-carrying failure is summarized without Retry or raw failure text"))))))))))
+  nil)
+
+(defparameter +desktop-shell-tests-submission-history-limit+ 8
+  "The view may retain at most this many of its own submissions for failure summaries.")
+
+(-> test-desktop-shell-failed-turn-history () null)
+(defun test-desktop-shell-failed-turn-history ()
+  "An earlier view-owned failure stays summarized; Retry stays on the latest safe failure."
+  (let* ((snapshot     (desktop-shell-tests--readiness-snapshot :verified))
+         (subscription (desktop-shell-tests--subscription :snapshot snapshot))
+         (calls        nil))
+    (test-call-with-function-replacements
+     (list
+      (list 'desktop-subscription-submit
+            (lambda (subscription text &key source submission-id &allow-other-keys)
+              (declare (ignore subscription))
+              (push (list :text text :source source :id submission-id) calls)
+              submission-id)))
+     (lambda ()
+       (desktop-shell-tests--with-shell
+        subscription
+        (lambda (shell)
+          (let* ((widget       (desktop-shell-widget shell))
+                 (conversation (desktop-shell-conversation-view shell))
+                 (projection   (desktop-conversation-view-projection conversation))
+                 (buffer       (desktop-conversation-view-composer-buffer conversation)))
+            (labels ((drain ()
+                       (desktop-main-loop-dispatcher-drain
+                        (desktop-conversation-view-dispatcher conversation)))
+
+                     (apply-event (event)
+                       (desktop-projection-apply projection event)
+                       (desktop-conversation-view--render conversation))
+
+                     (send (text)
+                       (setf (gtk:text-buffer-text buffer) text)
+                       (desktop-conversation-view-submit conversation)
+                       (drain)
+                       (getf (first calls) :id))
+
+                     (text ()
+                       (desktop-shell-tests--recovery-text widget))
+
+                     (actions ()
+                       (desktop-shell-tests--recovery-actions widget)))
+              (let ((earlier-id (send "Earlier question"))
+                    (newer-id   (send "Newer question")))
+                (desktop-shell-tests--check
+                 (not (equal earlier-id newer-id))
+                 "each explicit submission gets a distinct id")
+                (apply-event (desktop-shell-tests--finished earlier-id :failed 1))
+                (desktop-shell-tests--check
+                 (and (search "Earlier question" (text))
+                      (not (member :retry-turn (actions))))
+                 "an older local failure is summarized without Retry after a newer message")
+                (desktop-shell-tests--check
+                 (and (not (search "sentinel-7d2c" (text)))
+                      (not (search "401" (text))))
+                 "the older failure summary carries no raw provider text")
+                (apply-event (desktop-shell-tests--finished newer-id :failed 2))
+                (desktop-shell-tests--check
+                 (equal '(:retry-turn) (actions))
+                 "the latest safe failure still offers one Retry")
+                (let ((ids (loop for index from 1 to
+                                 (1+ +desktop-shell-tests-submission-history-limit+)
+                                 collect (send (format nil "History message ~D" index)))))
+                  (apply-event
+                   (desktop-shell-tests--finished
+                    (nth (1- +desktop-shell-tests-submission-history-limit+) ids)
+                    :failed 3))
+                  (desktop-shell-tests--check
+                   (and (search "History message 8" (text))
+                        (not (member :retry-turn (actions))))
+                   "a retained non-latest local failure is summarized without Retry")
+                  (apply-event
+                   (desktop-shell-tests--finished (first ids) :failed 4))
+                  (desktop-shell-tests--check
+                   (and (not (search "History message 1" (text)))
+                        (null (actions)))
+                   "the oldest local submission is evicted at the bound")
+                  (desktop-shell-tests--check
+                   (eql (+ 2 +desktop-shell-tests-submission-history-limit+ 1)
+                        (length calls))
+                   "failure summaries and eviction submit nothing"))))))))))
   nil)
 
 (-> test-desktop-shell-readiness-follows-model () null)

@@ -175,7 +175,8 @@
   recovery-update
   (settings-function (constantly nil))
   (world-retry nil)
-  (last-submission nil)
+  (attach-failed-p nil)
+  (submission-history nil)
   (recovery-pending nil)
   (progress nil)
   (progress-watched-p nil))
@@ -518,6 +519,9 @@ job identifier and is called only after a second, confirming click."
 (defparameter +desktop-chat-quote-limit+ 60
   "The most characters of a failed message quoted in its recovery note.")
 
+(defparameter +desktop-chat-submission-history-limit+ 8
+  "The most recent view-owned submissions kept for failed-turn summaries.")
+
 (defparameter +desktop-chat-recovery-buttons+
   '((:copy-command "Copy command" "Copy the command that starts Autolith")
     (:retry "Retry" "Look for a running Autolith world again")
@@ -571,28 +575,53 @@ job identifier and is called only after a second, confirming click."
        (format nil "Add ~A credentials to use ~A. Sign in from the setup console."
                provider model)))))
 
-(-> desktop-chat--failed-text (list list) (option string))
-(defun desktop-chat--failed-text (state submission)
-  "Return SUBMISSION's text when STATE reports that this latest explicit message failed."
-  (and (equal (getf state :failed-submission-id) (getf submission :id))
-       (getf submission :text)))
+(-> desktop-chat--failed-submission (list list) (option list))
+(defun desktop-chat--failed-submission (state submissions)
+  "Return the view-owned submission STATE reports as failed, when still retained.
+
+The failure event carries only the submission id; the view's local record
+supplies the text and whether the submission carried an attachment."
+  (let ((failed-id (getf state :failed-submission-id)))
+    (when (non-empty-string-p failed-id)
+      (find failed-id submissions
+            :key  (lambda (submission) (getf submission :id))
+            :test #'equal))))
+
+(-> desktop-chat--failed-retry-p (list list (option list)) boolean)
+(defun desktop-chat--failed-retry-p (state submissions failed)
+  "Return whether FAILED is the latest safe submission STATE can retry now.
+
+A failure that carried an attachment or was followed by a newer local
+submission is summarized but never resent as text only."
+  (and failed
+       (eq (getf state :connection-state) :ready)
+       (not (getf failed :attachment-p))
+       (equal (getf failed :id) (getf (first submissions) :id))))
 
 (-> desktop-chat-recovery
-    (list &key (:world-missing-p boolean) (:silent-seconds (option integer))
-          (:failed-text (option string)))
+    (list &key (:world-missing-p boolean) (:attach-failed-p boolean)
+          (:silent-seconds (option integer))
+          (:failed-submission (option list)) (:failed-retry-p boolean))
     (option list))
-(defun desktop-chat-recovery (state &key world-missing-p silent-seconds failed-text)
+(defun desktop-chat-recovery
+    (state &key world-missing-p attach-failed-p silent-seconds
+              failed-submission failed-retry-p)
   "Return the one recovery note STATE calls for, or NIL.
 
 The note carries :TEXT, :ACTIONS, :COMMAND-P and :ATTENTION-P. SILENT-SECONDS
-is how long a busy turn has gone without a channel event, and FAILED-TEXT is
-the latest explicit message when its turn failed."
+is how long a busy turn has gone without a channel event. FAILED-SUBMISSION is
+the retained local record of the failed id, and FAILED-RETRY-P says whether
+Retry may safely resend it."
   (let ((readiness (getf (getf (getf state :client-state) :provider-readiness) :status)))
     (cond
       (world-missing-p
        (list :text        "Caprilith attaches to a running Autolith world. Start one in a terminal, then retry."
              :actions     '(:copy-command :retry)
              :command-p   t
+             :attention-p t))
+      (attach-failed-p
+       (list :text        "Could not attach to the channel. Your draft is kept."
+             :actions     '(:retry)
              :attention-p t))
       ((and (eq (getf state :connection-state) :disconnected)
             (non-empty-string-p (getf state :channel-id)))
@@ -614,12 +643,17 @@ the latest explicit message when its turn failed."
        (list :text        (desktop-chat--setup-text state)
              :actions     '(:settings :console)
              :attention-p t))
-      (failed-text
-       (list :text        (format nil "The message \"~A\" failed. Retry sends it again as a new message."
-                                  (bounded-string (substitute #\Space #\Newline failed-text)
-                                                  :limit +desktop-chat-quote-limit+))
-             :actions     '(:retry-turn)
-             :attention-p t))
+      ((and failed-submission
+            (non-empty-string-p (getf failed-submission :text)))
+       (let ((quoted (bounded-string
+                      (substitute #\Space #\Newline (getf failed-submission :text))
+                      :limit +desktop-chat-quote-limit+)))
+         (list :text        (if failed-retry-p
+                                (format nil "The message \"~A\" failed. Retry sends it again as a new message."
+                                        quoted)
+                                (format nil "The message \"~A\" failed." quoted))
+               :actions     (when failed-retry-p '(:retry-turn))
+               :attention-p t)))
       ((eq readiness :stored-unverified)
        (list :text +desktop-chat-unverified-text+)))))
 
@@ -1153,14 +1187,20 @@ what it saw."
 (-> desktop-conversation-view--render-recovery (desktop-conversation-view list) null)
 (defun desktop-conversation-view--render-recovery (view state)
   "Show the recovery note STATE and VIEW's attachment and turn progress call for."
-  (let ((progress (desktop-conversation-view-progress view)))
+  (let* ((progress    (desktop-conversation-view-progress view))
+         (retrying-p  (not (null (desktop-conversation-view-world-retry view))))
+         (submissions (desktop-conversation-view-submission-history view))
+         (failed      (desktop-chat--failed-submission state submissions)))
     (funcall (desktop-conversation-view-recovery-update view)
              (desktop-chat-recovery
               state
-              :world-missing-p (not (null (desktop-conversation-view-world-retry view)))
-              :silent-seconds  (and progress (- (desktop-chat--seconds) (rest progress)))
-              :failed-text     (desktop-chat--failed-text
-                                state (desktop-conversation-view-last-submission view)))
+              :world-missing-p   (and retrying-p
+                                      (not (desktop-conversation-view-attach-failed-p view)))
+              :attach-failed-p   (and retrying-p
+                                      (desktop-conversation-view-attach-failed-p view))
+              :silent-seconds    (and progress (- (desktop-chat--seconds) (rest progress)))
+              :failed-submission failed
+              :failed-retry-p    (desktop-chat--failed-retry-p state submissions failed))
              (desktop-conversation-view-recovery-pending view)))
   nil)
 
@@ -1211,6 +1251,19 @@ heartbeat. A turn waiting on an approval is waiting on the user, not stalled."
 (defun desktop-conversation-view-show-missing-world (view retry)
   "Show that no world is running and offer RETRY as one explicit attachment attempt."
   (setf (desktop-conversation-view-world-retry view) retry
+        (desktop-conversation-view-attach-failed-p view) nil
+        (desktop-conversation-view-recovery-pending view)
+        (remove :retry (desktop-conversation-view-recovery-pending view)))
+  (desktop-conversation-view--render view)
+  nil)
+
+(-> desktop-conversation-view-show-attach-failure
+    (desktop-conversation-view function)
+    null)
+(defun desktop-conversation-view-show-attach-failure (view retry)
+  "Show that a running world's channel could not be attached and offer RETRY."
+  (setf (desktop-conversation-view-world-retry view) retry
+        (desktop-conversation-view-attach-failed-p view) t
         (desktop-conversation-view-recovery-pending view)
         (remove :retry (desktop-conversation-view-recovery-pending view)))
   (desktop-conversation-view--render view)
@@ -1751,21 +1804,29 @@ keeps it because the server may still need it."
   "Submit TEXT on a worker as one new explicit submission and return its identifier.
 
 The composer clears DRAFT on admission only while it is unchanged, and the
-outcome owns ATTACHMENT. Admission releases an attached capture, so a message
-that carried one is not remembered for Retry."
-  (let ((source        (desktop-conversation-view--source view state))
-        (submission-id (make-identifier))
-        (subscription  (desktop-conversation-view-subscription view))
-        (images        (when attachment
-                         (list (getf attachment :pathname)))))
+outcome owns ATTACHMENT. Admission releases an attached capture, but its text
+stays in the bounded local history for a failure summary; the attachment flag
+keeps it out of text-only Retry."
+  (let* ((source        (desktop-conversation-view--source view state))
+         (submission-id (make-identifier))
+         (subscription  (desktop-conversation-view-subscription view))
+         (images        (when attachment
+                          (list (getf attachment :pathname))))
+         (history       (cons (list :id           submission-id
+                                    :text         text
+                                    :attachment-p (not (null attachment)))
+                              (desktop-conversation-view-submission-history view)))
+         (limit         +desktop-chat-submission-history-limit+))
+    (setf (desktop-conversation-view-submission-history view)
+          (if (> (length history) limit)
+              (subseq history 0 limit)
+              history))
     (setf (desktop-composer-state-submission
            (desktop-conversation-view-composer-state view))
           (list :id         submission-id
                 :text       text
                 :draft      draft
-                :attachment attachment)
-          (desktop-conversation-view-last-submission view)
-          (list :id submission-id :text (and (null attachment) text)))
+                :attachment attachment))
     (desktop-conversation-view--post-worker
      view
      (lambda ()
@@ -1780,17 +1841,18 @@ that carried one is not remembered for Retry."
 
 (-> desktop-conversation-view-retry-turn (desktop-conversation-view) (option string))
 (defun desktop-conversation-view-retry-turn (view)
-  "Send the failed latest message again as one new submission and return its identifier.
+  "Send the latest safe failed message again as one new submission.
 
 Nothing queued or in flight is sent again: a pending submission owns the
-composer, and the new identifier withdraws this Retry until its own turn ends."
-  (let* ((state (desktop-projection-state (desktop-conversation-view-projection view)))
-         (text  (desktop-chat--failed-text
-                 state (desktop-conversation-view-last-submission view))))
-    (when (and text
-               (eq (getf state :connection-state) :ready)
+composer, and the new identifier withdraws this Retry until its own turn ends.
+An attachment-bearing or superseded failure keeps only its summary."
+  (let* ((state       (desktop-projection-state
+                       (desktop-conversation-view-projection view)))
+         (submissions (desktop-conversation-view-submission-history view))
+         (failed      (desktop-chat--failed-submission state submissions)))
+    (when (and (desktop-chat--failed-retry-p state submissions failed)
                (not (desktop-conversation-view--submission-pending-p view)))
-      (desktop-conversation-view--send view state text))))
+      (desktop-conversation-view--send view state (getf failed :text)))))
 
 (-> desktop-conversation-view-submit (desktop-conversation-view) (option string))
 (defun desktop-conversation-view-submit (view)
@@ -1837,6 +1899,8 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
         (desktop-conversation-view-job-actions view) nil
         (desktop-conversation-view-refresh-signatures view) nil
         (desktop-conversation-view-world-retry view) nil
+        (desktop-conversation-view-attach-failed-p view) nil
+        (desktop-conversation-view-submission-history view) nil
         (desktop-conversation-view-recovery-pending view) nil
         (desktop-conversation-view-progress view) nil)
   (gtk:list-box-remove-all (desktop-conversation-view-history-list view))

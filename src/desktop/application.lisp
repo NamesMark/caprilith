@@ -168,8 +168,9 @@ GTK thread. Without an observer the smoke run closes the window at once.")
   "Open and attach VIEW's world channel from a worker.
 
 The GTK callback only schedules this worker; root negotiation, startup cleanup,
-portal acquisition and attachment all run here. Any failure offers this same
-attachment as the missing-world Retry; the desktop never starts a world."
+portal acquisition and attachment all run here. A missing world gets the
+start-world copy, while any other attach failure gets the generic channel-attach
+Retry. The desktop never starts a world."
   (desktop-conversation-view--post-worker
    view
    (lambda ()
@@ -182,13 +183,15 @@ attachment as the missing-world Retry; the desktop never starts a world."
          (desktop-conversation-view--post-main
           view
           (lambda ()
-            (desktop-conversation-view-show-missing-world
-             view
-             (lambda ()
-               (desktop-application--attach view configuration desktop-profile)))
-            (unless (typep condition 'desktop-world-unavailable)
-              (desktop-conversation-view--set-status
-               view (princ-to-string condition)))))))))
+            (let ((retry (lambda ()
+                           (desktop-application--attach
+                            view configuration desktop-profile))))
+              (if (typep condition 'desktop-world-unavailable)
+                  (desktop-conversation-view-show-missing-world view retry)
+                  (progn
+                    (desktop-conversation-view-show-attach-failure view retry)
+                    (desktop-conversation-view--set-status
+                     view (princ-to-string condition)))))))))))
   nil)
 
 (-> desktop-child-restart-request-function
