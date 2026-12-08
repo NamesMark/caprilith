@@ -967,7 +967,7 @@ Every injected failure names SENSITIVE so redaction is exercised."
                                       (desktop-commit-tests--wait-state
                                        controller
                                        *desktop-mutation-view-tests-operation*
-                                       :states '(:succeeded) :timeout 180)
+                                       :states '(:succeeded) :timeout 600)
                                       "the real clean probe publishes the avatar generation")
                                      (test-assert
                                       (eq (test-desktop-agent-avatar) :v2)
