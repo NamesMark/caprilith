@@ -35,10 +35,32 @@
                  :outcome    ':done))
           submission-id))))
 
+(-> desktop-composer-capture-tests--drain
+    (desktop-conversation-view &key (:turns integer)) boolean)
+(defun desktop-composer-capture-tests--drain (view &key (turns 64))
+  "Run bounded dispatcher turns until VIEW's queue settles, returning whether it did."
+  (let ((dispatcher (desktop-conversation-view-dispatcher view)))
+    (loop repeat turns
+          do (desktop-main-loop-dispatcher-drain dispatcher)
+          until (not (desktop-main-loop-dispatcher-scheduled-p dispatcher))
+          finally (return (not (desktop-main-loop-dispatcher-scheduled-p
+                                dispatcher))))))
+
+(-> desktop-composer-capture-tests--wait-drained-until
+    (desktop-conversation-view function number) boolean)
+(defun desktop-composer-capture-tests--wait-drained-until (view predicate timeout)
+  "Drain one bounded dispatcher turn per poll, then test PREDICATE for TIMEOUT seconds."
+  (desktop-capture-tests--wait-until
+   (lambda ()
+     (desktop-main-loop-dispatcher-drain
+      (desktop-conversation-view-dispatcher view))
+     (funcall predicate))
+   timeout))
+
 (-> desktop-composer-capture-tests--capture
     (desktop-conversation-view cons t) (option list))
 (defun desktop-composer-capture-tests--capture (view tasks connection)
-  "Click the capture control, run its one scheduled task, and drain the UI queue."
+  "Click the capture control, run its one scheduled task, and settle the UI queue."
   (setf (first tasks) nil
         (desktop-portal-fake-connection-emitted-p connection) nil
         (desktop-portal-fake-connection-handle-path connection) nil)
@@ -47,8 +69,9 @@
   (let ((scheduled (first (first tasks))))
     (when scheduled
       (funcall scheduled))
-    (desktop-main-loop-dispatcher-drain
-     (desktop-conversation-view-dispatcher view)))
+    (desktop-conversation-tests--check
+     (desktop-composer-capture-tests--drain view)
+     "the capture UI queue settles within 64 bounded turns"))
   (desktop-conversation-view-attachment view))
 
 (-> test-desktop-composer-capture-lifecycle () null)
@@ -358,10 +381,9 @@
 (-> desktop-composer-capture-tests--wait-busy (desktop-conversation-view) boolean)
 (defun desktop-composer-capture-tests--wait-busy (view)
   "Drain queued presentation until VIEW's projection reports a busy turn."
-  (desktop-capture-tests--wait-until
+  (desktop-composer-capture-tests--wait-drained-until
+   view
    (lambda ()
-     (desktop-main-loop-dispatcher-drain
-      (desktop-conversation-view-dispatcher view))
      (desktop-conversation-view--busy-p
       (desktop-projection-state
        (desktop-conversation-view-projection view))))
@@ -632,8 +654,8 @@
                         (desktop-main-loop-dispatcher-drain
                          (desktop-conversation-view-dispatcher view))
                         (test-assert
-                         (desktop-capture-tests--wait-until
-                          (lambda () (null (probe-file image))) 10)
+                         (desktop-composer-capture-tests--wait-drained-until
+                          view (lambda () (null (probe-file image))) 10)
                          "queue acknowledgement releases the desktop temporary")
                         (test-assert (= 1 (length
                                            (desktop-composer-capture-tests--artifacts
@@ -671,8 +693,8 @@
                         (desktop-main-loop-dispatcher-drain
                          (desktop-conversation-view-dispatcher view))
                         (test-assert
-                         (desktop-capture-tests--wait-until
-                          (lambda () (null (probe-file image))) 10)
+                         (desktop-composer-capture-tests--wait-drained-until
+                          view (lambda () (null (probe-file image))) 10)
                          "steering acknowledgement releases the desktop temporary")
                         (test-assert (= 2 (length
                                            (desktop-composer-capture-tests--artifacts
@@ -703,8 +725,8 @@
                         (desktop-main-loop-dispatcher-drain
                          (desktop-conversation-view-dispatcher view))
                         (test-assert
-                         (desktop-capture-tests--wait-until
-                          (lambda () (null (probe-file image))) 10)
+                         (desktop-composer-capture-tests--wait-drained-until
+                          view (lambda () (null (probe-file image))) 10)
                          "prompt acknowledgement releases the desktop temporary")
                         (test-assert
                          (desktop-capture-tests--wait-until

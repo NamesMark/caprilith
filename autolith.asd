@@ -701,6 +701,7 @@
                             (:file "src/desktop/conversation-view")
                             (:file "src/desktop/mutation-view")
                             (:file "src/desktop/operations-view")
+                            (:file "src/desktop/shell-layout")
                             (:file "src/desktop/shell")
                             (:file "src/desktop/application")
                             (:file "src/desktop/probe")

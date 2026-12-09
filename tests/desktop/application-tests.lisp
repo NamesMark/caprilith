@@ -101,7 +101,7 @@
     (test-assert (getf observed :normal) "the smoke window is an ordinary GtkWindow")
     (test-assert (getf observed :resizable) "the smoke window is resizable")
     (test-assert (equal (getf observed :default-size) '(760 860))
-                 "the mapped shell restores its 760 by 860 compact size")
+                 "the application default window is 760 by 860")
     (test-assert (getf observed :theme) "the application installs its visual theme")
     (test-assert (eql (getf observed :theme-installs) 1)
                  "repeated theme installation keeps exactly one provider")

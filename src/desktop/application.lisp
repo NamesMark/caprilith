@@ -380,7 +380,7 @@ mutation view displays and rolls back through it."
                                operations mutation))
                             (desktop-conversation-view-set-operations-view view operations)
                             (setf (gtk:window-title window) "Caprilith"
-                                  (gtk:window-default-size window) '(980 720)
+                                  (gtk:window-default-size window) '(760 860)
                                   (gtk:window-child window)
                                   (desktop-shell-widget shell))
                             (gtk:connect window "close-request"

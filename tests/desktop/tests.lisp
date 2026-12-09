@@ -101,6 +101,7 @@
     test-desktop-composer-new-chat-button
     test-desktop-conversation-channels-toggle
     test-desktop-conversation-dispatcher-orders-updates
+    test-desktop-main-loop-dispatcher-bounded-drain
     test-desktop-conversation-avatar-adoption
     test-desktop-conversation-view-widgets
     test-desktop-widget-lookup
@@ -110,6 +111,9 @@
     test-desktop-shell-integrated-controls
     test-desktop-shell-compact-window
     test-desktop-shell-reading-width
+    test-desktop-shell-layout-policy
+    test-desktop-shell-wide-layout
+    test-desktop-shell-focus-preserves-window
     test-desktop-shell-focus-sync
     test-desktop-shell-composer-help
     test-desktop-shell-registry-teardown

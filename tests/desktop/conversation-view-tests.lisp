@@ -924,6 +924,124 @@
                  "a later post schedules a new drain"))
   nil)
 
+(-> desktop-conversation-tests--scheduled-dispatcher
+    (&key (:scheduled-cell cons)) desktop-main-loop-dispatcher)
+(defun desktop-conversation-tests--scheduled-dispatcher (&key scheduled-cell)
+  "Return a dispatcher whose scheduler counts drains through SCHEDULED-CELL."
+  (desktop-main-loop-dispatcher-create
+   :schedule-function
+   (lambda (dispatcher)
+     (declare (ignore dispatcher))
+     (incf (car scheduled-cell)))))
+
+(-> test-desktop-main-loop-dispatcher-bounded-drain () null)
+(defun test-desktop-main-loop-dispatcher-bounded-drain ()
+  "The dispatcher drains bounded batches and yields pending work to another idle turn."
+  (let* ((scheduled (list 0))
+         (log       nil)
+         (batches   nil)
+         (dispatcher (desktop-conversation-tests--scheduled-dispatcher
+                      :scheduled-cell scheduled)))
+    (dotimes (index 2001)
+      (let ((posted-index index))
+        (desktop-main-loop-dispatcher-post
+         dispatcher
+         (lambda ()
+           (push posted-index log)))))
+    (test-assert (eql 1 (car scheduled))
+                 "the first post schedules one bounded drain")
+    (loop repeat 64
+          while (desktop-main-loop-dispatcher-scheduled-p dispatcher)
+          do (let ((before (length log)))
+               (desktop-main-loop-dispatcher-drain dispatcher)
+               (push (- (length log) before) batches)))
+    (setf batches (nreverse batches))
+    (test-assert (not (desktop-main-loop-dispatcher-scheduled-p dispatcher))
+                 "draining until unscheduled finishes within the 64 iteration guard")
+    (test-assert (equal (loop for index below 2001 collect index)
+                        (reverse log))
+                 "bounded batches preserve the FIFO order")
+    (test-assert (eql 63 (length batches))
+                 "2,001 callbacks drain in 63 bounded batches")
+    (test-assert (and (every (lambda (size) (<= 1 size 32)) batches)
+                      (eql 32 (reduce #'max batches)))
+                 "no batch runs more than the 32 callback budget")
+    (test-assert (eql 63 (car scheduled))
+                 "each non-final batch reschedules the pending work once"))
+
+  (let* ((scheduled (list 0))
+         (log       nil)
+         (dispatcher (desktop-conversation-tests--scheduled-dispatcher
+                      :scheduled-cell scheduled)))
+    (desktop-main-loop-dispatcher-post
+     dispatcher
+     (lambda ()
+       (push :first log)
+       (desktop-main-loop-dispatcher-post
+        dispatcher
+        (lambda () (push :nested log)))))
+    (desktop-main-loop-dispatcher-post dispatcher
+                                       (lambda () (push :second log)))
+    (desktop-main-loop-dispatcher-drain dispatcher)
+    (test-assert (equal '(:first :second :nested) (reverse log))
+                 "a callback posted during a drain joins the same FIFO")
+    (test-assert (eql 1 (car scheduled))
+                 "a callback posted during a drain does not schedule another drain")
+    (test-assert (not (desktop-main-loop-dispatcher-scheduled-p dispatcher))
+                 "the nested callback finishes in the same batch"))
+
+  (let* ((scheduled  (list 0))
+         (log        nil)
+         (dispatcher (desktop-conversation-tests--scheduled-dispatcher
+                      :scheduled-cell scheduled)))
+    (desktop-main-loop-dispatcher-post
+     dispatcher
+     (lambda ()
+       (push :slow log)
+       (let ((deadline (+ (get-internal-real-time)
+                          (ceiling (* internal-time-units-per-second 8)
+                                   1000))))
+         (loop while (< (get-internal-real-time) deadline)))))
+    (desktop-main-loop-dispatcher-post dispatcher
+                                       (lambda () (push :fast log)))
+    (desktop-main-loop-dispatcher-drain dispatcher)
+    (test-assert (equal '(:slow) log)
+                 "a slow callback may exceed the time budget on its own batch")
+    (test-assert (desktop-main-loop-dispatcher-scheduled-p dispatcher)
+                 "work left after the time budget stays scheduled")
+    (test-assert (eql 2 (car scheduled))
+                 "an exhausted time budget reschedules the pending work")
+    (desktop-main-loop-dispatcher-drain dispatcher)
+    (test-assert (equal '(:slow :fast) (reverse log))
+                 "the second callback runs on the next drain")
+    (test-assert (not (desktop-main-loop-dispatcher-scheduled-p dispatcher))
+                 "the deferred callback clears the schedule when the queue empties"))
+
+  (let* ((scheduled  (list 0))
+         (log        nil)
+         (dispatcher (desktop-conversation-tests--scheduled-dispatcher
+                      :scheduled-cell scheduled)))
+    (desktop-main-loop-dispatcher-post
+     dispatcher
+     (lambda ()
+       (push :closer log)
+       (desktop-main-loop-dispatcher-close dispatcher)))
+    (desktop-main-loop-dispatcher-post dispatcher
+                                       (lambda () (push :dropped log)))
+    (desktop-main-loop-dispatcher-drain dispatcher)
+    (test-assert (equal '(:closer) (reverse log))
+                 "closing during a callback discards the remaining queue")
+    (test-assert (not (desktop-main-loop-dispatcher-scheduled-p dispatcher))
+                 "closing during a callback clears the schedule")
+    (desktop-main-loop-dispatcher-post dispatcher
+                                       (lambda () (push :refused log)))
+    (test-assert (eql 1 (car scheduled))
+                 "work posted after close schedules nothing")
+    (desktop-main-loop-dispatcher-drain dispatcher)
+    (test-assert (equal '(:closer) (reverse log))
+                 "work posted after close is refused"))
+  nil)
+
 (-> test-desktop-composer-gtk-key-delivery () null)
 (defun test-desktop-composer-gtk-key-delivery ()
   "Return and Shift+Return arrive through the capture-phase GTK controller."

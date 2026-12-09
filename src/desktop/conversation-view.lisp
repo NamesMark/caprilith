@@ -14,6 +14,12 @@
 (defparameter +desktop-shift-mask+ #x01
   "The GTK modifier mask for Shift.")
 
+(defparameter +desktop-main-loop-dispatch-callback-budget+ 32
+  "The most callbacks one dispatcher drain runs before yielding.")
+
+(defparameter +desktop-main-loop-dispatch-millisecond-budget+ 4
+  "The approximate wall time one dispatcher drain spends before yielding.")
+
 (define-condition desktop-new-channel-error (error)
   ((message
     :initarg       :message
@@ -88,25 +94,53 @@
 
 (-> desktop-main-loop-dispatcher-drain (desktop-main-loop-dispatcher) null)
 (defun desktop-main-loop-dispatcher-drain (dispatcher)
-  "Run queued callbacks in post order and unschedule DISPATCHER when empty."
-  (loop
-    (let ((function   nil)
-          (finished-p nil))
-      (with-lock-held ((desktop-main-loop-dispatcher-lock dispatcher))
-        (let ((queue (desktop-main-loop-dispatcher-queue dispatcher)))
-          (if queue
-              (setf function (first queue)
-                    (desktop-main-loop-dispatcher-queue dispatcher)
-                    (rest queue))
-              (setf (desktop-main-loop-dispatcher-scheduled-p dispatcher) nil
-                    finished-p t))))
-      (if finished-p
-          (return nil)
-          (handler-case
-              (funcall function)
-            (error (condition)
-              (warn "Autolith desktop dispatch failed: ~A" condition))))))
-  nil)
+  "Run queued callbacks in post order within the callback and time budgets.
+
+Pending work stays scheduled and is scheduled again outside the lock."
+  (let* ((units     internal-time-units-per-second)
+         (deadline  (+ (get-internal-real-time)
+                       (ceiling (* +desktop-main-loop-dispatch-millisecond-budget+
+                                   units)
+                                1000)))
+         (count     0)
+         (schedule-p nil)
+         (finished-p nil))
+    (loop
+      (let ((function nil))
+        (with-lock-held ((desktop-main-loop-dispatcher-lock dispatcher))
+          (let ((queue (desktop-main-loop-dispatcher-queue dispatcher)))
+            (if queue
+                (setf function (first queue)
+                      (desktop-main-loop-dispatcher-queue dispatcher)
+                      (rest queue))
+                (setf (desktop-main-loop-dispatcher-scheduled-p dispatcher) nil
+                      finished-p t))))
+        (if finished-p
+            (return nil)
+            (handler-case
+                (funcall function)
+              (error (condition)
+                (warn "Autolith desktop dispatch failed: ~A" condition))))
+        (incf count)
+        (let ((queue nil)
+              (closed-p nil))
+          (with-lock-held ((desktop-main-loop-dispatcher-lock dispatcher))
+            (setf queue    (desktop-main-loop-dispatcher-queue dispatcher)
+                  closed-p (desktop-main-loop-dispatcher-closed-p dispatcher))
+            (cond
+              (closed-p nil)
+              ((null queue)
+               (setf (desktop-main-loop-dispatcher-scheduled-p dispatcher) nil))
+              ((or (>= count +desktop-main-loop-dispatch-callback-budget+)
+                   (>= (get-internal-real-time) deadline))
+               (setf (desktop-main-loop-dispatcher-scheduled-p dispatcher) t
+                     schedule-p t))))
+          (when schedule-p
+            (return nil)))))
+    (when schedule-p
+      (funcall (desktop-main-loop-dispatcher-schedule-function dispatcher)
+               dispatcher))
+    nil))
 
 (-> desktop-worker--run (function) t)
 (defun desktop-worker--run (function)

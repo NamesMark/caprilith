@@ -114,10 +114,11 @@
       (test-assert (rest entry) (first entry)))
     nil))
 
-(-> desktop-shell-tests--with-narrow-shell
-    (desktop-subscription function &key (:deferred-p boolean)) null)
-(defun desktop-shell-tests--with-narrow-shell (subscription function &key deferred-p)
-  "Run FUNCTION on one 640 by 600 application-local window after allocation.
+(-> desktop-shell-tests--with-shell-window
+    (desktop-subscription function &key (:size list) (:deferred-p boolean)) null)
+(defun desktop-shell-tests--with-shell-window
+    (subscription function &key (size '(760 860)) deferred-p)
+  "Run FUNCTION on one application-local window of SIZE after allocation.
 
 FUNCTION receives a close function. Unless DEFERRED-P, the helper closes the
 windows immediately; a deferred test closes them from its own later callback."
@@ -133,7 +134,7 @@ windows immediately; a deferred test closes them from its own later callback."
                     (let ((window (gtk:make-application-window
                                    :application gio:*application*)))
                       (setf (gtk:window-title window) "Caprilith shell test"
-                            (gtk:window-default-size window) '(640 600)
+                            (gtk:window-default-size window) size
                             (gtk:window-child window)
                             (desktop-shell-widget shell))
                       (gtk:window-present window)
@@ -301,23 +302,19 @@ windows immediately; a deferred test closes them from its own later callback."
 
 (-> test-desktop-shell-narrow-window () null)
 (defun test-desktop-shell-narrow-window ()
-  "At the restored 760 by 860 size chat stays usable with hidden channels and a real composer."
+  "At the application default 760 by 860 size chat stays usable with hidden channels and a real composer."
   (let ((subscription (desktop-shell-tests--subscription)))
-    (desktop-shell-tests--with-narrow-shell
+    (desktop-shell-tests--with-shell-window
      subscription
      (lambda (window shell conversation operations avatar close)
        (declare (ignore close))
        (desktop-shell-tests--check
         (= 760 (gtk:widget-width window))
-        "the live shell restores its 760 pixel compact allocation")
-       (desktop-shell-tests--check
-        (not (equal '(640 600)
-                    (multiple-value-list (gtk:window-default-size window))))
-        "the live shell replaces the requested 640 by 600 test size")
+        "the application default window is 760 pixels wide")
        (desktop-shell-tests--check
         (equal '(760 860)
                (multiple-value-list (gtk:window-default-size window)))
-        "the mapped shell restores its compact window default size")
+        "the application default window is 760 by 860")
        (desktop-shell-tests--check
         (eq :chat (desktop-shell-page shell))
         "the narrow window opens on chat")
@@ -362,18 +359,18 @@ windows immediately; a deferred test closes them from its own later callback."
 
 (-> test-desktop-shell-narrow-disconnected () null)
 (defun test-desktop-shell-narrow-disconnected ()
-  "A disconnected status cannot force the restored 760 pixel window wider."
+  "A disconnected status cannot force the application default 760 pixel window wider."
   (let ((subscription
           (desktop-shell-tests--subscription
            :snapshot '(:connection-state :disconnected))))
-    (desktop-shell-tests--with-narrow-shell
+    (desktop-shell-tests--with-shell-window
      subscription
      (lambda (window shell conversation operations avatar close)
        (declare (ignore shell operations avatar close))
        (let ((status (desktop-conversation-view-status-label conversation)))
          (desktop-shell-tests--check
           (= 760 (gtk:widget-width window))
-          "the disconnected window keeps the restored 760 pixel allocation")
+          "the disconnected window keeps the application default 760 pixel allocation")
          (desktop-shell-tests--check
           (equal "Offline, draft kept"
                  (gtk:label-label status))
@@ -406,7 +403,7 @@ windows immediately; a deferred test closes them from its own later callback."
          (subscription
            (desktop-shell-tests--subscription
             :snapshot (list :connection-state :ready :entries messages))))
-    (desktop-shell-tests--with-narrow-shell
+    (desktop-shell-tests--with-shell-window
      subscription
      (lambda (window shell conversation operations avatar close)
        (declare (ignore window shell avatar))
@@ -661,145 +658,454 @@ windows immediately; a deferred test closes them from its own later callback."
 
 (-> test-desktop-shell-compact-window () null)
 (defun test-desktop-shell-compact-window ()
-  "Chat folding shrinks the live window to an allocated 440 by 500 and back."
+  "Only Compact changes the window size, expanded or folded."
   (let ((subscription (desktop-shell-tests--subscription)))
-    (desktop-shell-tests--with-narrow-shell
+    (desktop-shell-tests--with-shell-window
      subscription
      (lambda (window shell conversation operations avatar close)
        (declare (ignore operations avatar))
-       (desktop-shell-tests--check
-        (equal '(760 860)
-               (multiple-value-list (gtk:window-default-size window)))
-        "the mapped shell starts at its expanded default size")
-       (desktop-shell-tests--check
-        (and (= 760 (gtk:widget-width window))
-             (= 860 (gtk:widget-height window)))
-        "the mapped shell allocates the expanded 760 by 860 reading size")
        (let ((toggle  (desktop-widget-find-by-name
                        (desktop-shell-widget shell) "desktop-chat-toggle"))
              (compact (desktop-widget-find-by-name
-                       (desktop-shell-widget shell) "desktop-compact-window")))
+                       (desktop-shell-widget shell) "desktop-compact-window"))
+             (view    (desktop-conversation-view-widget conversation)))
          (desktop-shell-tests--check toggle
                                       "the shell installs its chat toggle")
          (desktop-shell-tests--check compact
                                       "the shell installs its compact control")
-         (labels ((after-layout (continuation)
-                    (gtk:timeout-add
-                     200
-                     (lambda ()
-                       (funcall continuation)
-                       nil)))
+         (labels
+             ((after-layout (continuation)
+                (gtk:timeout-add
+                 200
+                 (lambda ()
+                   (funcall continuation)
+                   nil)))
 
-                  (check-expanded (description)
-                    (desktop-shell-tests--check
-                     (and (= 760 (gtk:widget-width window))
-                          (= 860 (gtk:widget-height window)))
-                     description))
+              (default-size ()
+                (multiple-value-list (gtk:window-default-size window)))
 
-                  (check-companion (description)
-                    ;; GTK clamps the requested 440 by 500 to the companion's
-                    ;; minimum allocation.
-                    (desktop-shell-tests--check
-                     (and (<= 440 (gtk:widget-width window))
-                          (<= 500 (gtk:widget-height window))
-                          (< (gtk:widget-width window) 760)
-                          (< (gtk:widget-height window) 860))
-                     description))
+              (actual-size ()
+                (list (gtk:widget-width window) (gtk:widget-height window)))
 
-                  (compact-expanded-then ()
-                    (if compact
-                        (progn
-                          (desktop-shell-tests--click compact)
-                          (desktop-shell-tests--check
-                           (equal '(760 860)
-                                  (multiple-value-list
-                                   (gtk:window-default-size window)))
-                           "the compact control restores the expanded reading size")
-                          (after-layout
-                           (lambda ()
-                             (check-expanded
-                              "the compact control allocates the expanded reading size")
-                             (funcall close))))
-                        (funcall close)))
-
-                  (unfold-then ()
-                    (desktop-shell-tests--click toggle)
-                    (desktop-shell-tests--check
-                     (equal '(760 860)
-                            (multiple-value-list (gtk:window-default-size window)))
-                     "showing chat restores the 760 by 860 reading size")
-                    (after-layout
-                     (lambda ()
-                       (check-expanded
-                        "showing chat allocates the 760 by 860 reading size")
-                       (compact-expanded-then))))
-
-                  (compact-folded-then ()
-                    (if compact
-                        (progn
-                          (desktop-shell-tests--click compact)
-                          (desktop-shell-tests--check
-                           (equal '(440 500)
-                                  (multiple-value-list
-                                   (gtk:window-default-size window)))
-                           "the compact control keeps the companion size while chat is folded")
-                          (after-layout
-                           (lambda ()
-                             (check-companion
-                              "the compact control allocates the companion size while chat is folded")
-                             (unfold-then))))
-                        (unfold-then))))
-           (if toggle
+              (check-default (expected description)
+                (desktop-shell-tests--check (equal expected (default-size))
+                                            description)))
+           (check-default '(760 860)
+                          "the application default window is 760 by 860")
+           (desktop-shell-tests--check
+            (equal '(760 860) (actual-size))
+            "the application default window allocates 760 by 860")
+           (desktop-shell-tests--click toggle)
+           (desktop-shell-tests--check
+            (not (gtk:widget-visible-p view))
+            "the chat toggle folds the conversation away")
+           (check-default '(760 860)
+                          "folding chat leaves the window default size alone")
+           (desktop-shell-tests--check
+            (equal '(760 860) (actual-size))
+            "folding chat leaves the allocated window size alone")
+           (desktop-shell-tests--click toggle)
+           (check-default '(760 860)
+                          "showing chat leaves the window default size alone")
+           (if compact
                (progn
+                 (desktop-shell-tests--click compact)
+                 (check-default '(760 860)
+                                "Compact keeps the expanded 760 by 860 size")
                  (desktop-shell-tests--click toggle)
                  (desktop-shell-tests--check
-                  (not (gtk:widget-visible-p
-                        (desktop-conversation-view-widget conversation)))
-                  "the chat toggle folds the conversation away")
-                 (desktop-shell-tests--check
-                  (equal '(440 500)
-                         (multiple-value-list (gtk:window-default-size window)))
-                  "folding chat requests the 440 by 500 companion size")
+                  (and (not (gtk:widget-visible-p view))
+                       (not (gtk:widget-visible-p
+                             (desktop-shell-activity-page shell))))
+                  "the folded window hides the conversation and Activity")
+                 (desktop-shell-tests--click compact)
+                 (check-default '(440 500)
+                                "Compact folds the window to the companion 440 by 500")
+                 (desktop-shell-tests--click toggle)
+                 (desktop-shell-tests--click compact)
+                 (check-default '(760 860)
+                                "Compact restores the expanded 760 by 860 size")
                  (after-layout
                   (lambda ()
-                    (check-companion
-                     "folding chat allocates the companion size")
-                    (compact-folded-then))))
+                    (desktop-shell-tests--check
+                     (equal '(760 860) (actual-size))
+                     "Compact allocates the expanded 760 by 860 window")
+                    (funcall close))))
                (funcall close)))))
      :deferred-p t))
   nil)
 
 (-> test-desktop-shell-reading-width () null)
 (defun test-desktop-shell-reading-width ()
-  "The shell centers its pages in a reading column at least a 12 pixel gutter wide."
+  "The layout owner applies the reading gutters reported by its width policy."
   (let ((subscription (desktop-shell-tests--subscription)))
     (desktop-shell-tests--with-shell
      subscription
      (lambda (shell)
-       (let* ((widget (desktop-shell-widget shell))
-              (header (desktop-widget-find-by-name
-                       widget "desktop-shell-header"))
-              (pages  (desktop-widget-find-by-name
-                       widget "desktop-shell-pages")))
-         (desktop-shell-tests--check
-          (eql 170 (desktop-shell--apply-reading-width widget 1300))
-          "a wide shell reports a 170 pixel reading gutter")
-         (desktop-shell-tests--check
-          (and (= 170 (gtk:widget-margin-start header))
-               (= 170 (gtk:widget-margin-end header))
-               (= 170 (gtk:widget-margin-start pages))
-               (= 170 (gtk:widget-margin-end pages)))
-          "the header and pages share the wide reading gutter")
-         (desktop-shell-tests--check
-          (eql 20 (desktop-shell--apply-reading-width widget 1000))
-          "a 1000 pixel shell reports a 20 pixel gutter")
-         (desktop-shell-tests--check
-          (eql 12 (desktop-shell--apply-reading-width widget 700))
-          "a narrow shell keeps the minimum 12 pixel gutter")
-         (desktop-shell-tests--check
-          (and (= 12 (gtk:widget-margin-start header))
-               (= 12 (gtk:widget-margin-start pages)))
-          "the minimum gutter applies to both shell rows")))))
+       (let* ((root           (desktop-shell-widget shell))
+              (layout         (desktop-shell-layout shell))
+              (header         (desktop-widget-find-by-name
+                               root "desktop-shell-header"))
+              (pages          (desktop-widget-find-by-name
+                               root "desktop-shell-pages"))
+              (view           (desktop-conversation-view-widget
+                               (desktop-shell-conversation-view shell))))
+         (labels ((check-gutters (width description)
+                    (destructuring-bind
+                        (mode gutter activity orientation spacing chat-width)
+                        (desktop-shell-layout-policy width nil)
+                      (declare (ignore mode activity orientation spacing
+                                       chat-width))
+                      (desktop-shell-tests--check
+                       (and (= gutter (gtk:widget-margin-start header))
+                            (= gutter (gtk:widget-margin-end header))
+                            (= gutter (gtk:widget-margin-start pages))
+                            (= gutter (gtk:widget-margin-end pages)))
+                       description))))
+           (desktop-shell-layout-apply layout 1300)
+           (check-gutters
+            1300
+            "the wide reading gutter applies to the header and pages")
+           (desktop-shell-layout-apply layout 1179)
+           (check-gutters
+            1179
+            "the stacked reading gutter applies to the header and pages")
+           (desktop-shell-layout-apply layout 760)
+           (check-gutters
+            760
+            "a narrow shell keeps the minimum 12 pixel reading gutter")
+           (desktop-shell-tests--check
+            (and (zerop (gtk:widget-margin-start view))
+                 (zerop (gtk:widget-margin-end view)))
+            "the layout owner leaves conversation margins to the pages"))))))
+  nil)
+
+(-> desktop-shell-tests--named-widgets (t string) list)
+(defun desktop-shell-tests--named-widgets (widget name)
+  "Return every widget named NAME in WIDGET's subtree in depth-first order."
+  (let ((found nil))
+    (labels ((walk (node)
+               (when node
+                 (when (string= name (gtk:widget-name node))
+                   (push node found))
+                 (loop for child = (gtk:widget-first-child node)
+                         then (gtk:widget-next-sibling child)
+                       while child
+                       do (walk child)))))
+      (walk widget))
+    (nreverse found)))
+
+(-> desktop-shell-tests--side-by-side-p (t t t) boolean)
+(defun desktop-shell-tests--side-by-side-p (left right target)
+  "Return whether LEFT and RIGHT are allocated in one horizontal row of TARGET."
+  (let ((left-bounds  (desktop-shell-tests--bounds left target))
+        (right-bounds (desktop-shell-tests--bounds right target)))
+    (and left-bounds right-bounds
+         (<= (third left-bounds) (first right-bounds))
+         (< (second left-bounds) (fourth right-bounds))
+         (< (second right-bounds) (fourth left-bounds)))))
+
+(-> desktop-shell-tests--stacked-p (t t t) boolean)
+(defun desktop-shell-tests--stacked-p (top bottom target)
+  "Return whether TOP is allocated above BOTTOM in TARGET."
+  (let ((top-bounds    (desktop-shell-tests--bounds top target))
+        (bottom-bounds (desktop-shell-tests--bounds bottom target)))
+    (and top-bounds bottom-bounds
+         (<= (fourth top-bounds) (second bottom-bounds)))))
+
+(-> test-desktop-shell-layout-policy () null)
+(defun test-desktop-shell-layout-policy ()
+  "The layout policy maps width and focus to mode, gutters, orientation, spacing, and chat width."
+  (test-assert (equal '(:stacked 12 12 :vertical 0 736)
+                      (desktop-shell-layout-policy 760 nil))
+               "a narrow window stacks the companion above chat")
+  (test-assert (equal '(:split 12 12 :horizontal 24 712)
+                      (desktop-shell-layout-policy 1180 nil))
+               "the split width places chat beside the companion")
+  (test-assert (equal '(:split 12 360 :horizontal 24 1452)
+                      (desktop-shell-layout-policy 1920 nil))
+               "a 1,920 pixel window centers Activity in a 1,200 pixel column")
+  (test-assert (equal '(:split 12 680 :horizontal 24 2092)
+                      (desktop-shell-layout-policy 2560 nil))
+               "a 2,560 pixel window keeps the 1,200 pixel Activity column")
+  (test-assert (equal '(:split 12 12 :horizontal 0 1156)
+                      (desktop-shell-layout-policy 1180 t))
+               "focus removes the companion and spacing from the split layout")
+  (test-assert (equal '(:split 12 360 :horizontal 0 1896)
+                      (desktop-shell-layout-policy 1920 t))
+               "focus keeps the split Activity gutter while chat fills the window")
+  (test-assert (equal '(:stacked 12 12 :vertical 0 736)
+                      (desktop-shell-layout-policy 760 t))
+               "focus keeps the stacked layout below the split width")
+  (destructuring-bind (mode gutter activity orientation spacing chat-width)
+      (desktop-shell-layout-policy 1179 nil)
+    (declare (ignore orientation spacing chat-width))
+    (test-assert (and (eq :stacked mode) (eql 109 gutter) (eql 109 activity))
+                 "just below the split width the stacked layout uses 109 pixel reading and activity gutters"))
+  nil)
+
+(-> test-desktop-shell-wide-layout () null)
+(defun test-desktop-shell-wide-layout ()
+  "Real wide allocations and synchronous owner checks cover the adaptive split."
+  (let* ((entries
+           (list (list :sequence 1 :kind :message :id "record:1"
+                       :role :assistant
+                       :text "One wide paragraph with words that may wrap.")))
+         (subscription
+           (desktop-shell-tests--subscription
+            :snapshot (list :connection-state :ready :entries entries))))
+    (desktop-shell-tests--with-shell-window
+     subscription
+     (lambda (window shell conversation operations avatar close)
+       (declare (ignore operations avatar))
+       (let* ((root   (desktop-shell-widget shell))
+              (header (desktop-widget-find-by-name root "desktop-shell-header"))
+              (pages  (desktop-widget-find-by-name root "desktop-shell-pages"))
+              (stage  (desktop-widget-find-by-name root "desktop-companion-stage"))
+              (activity-scroll (desktop-widget-find-by-name
+                                root "desktop-activity-scroll"))
+              (chat-page (desktop-shell-chat-page shell))
+              (view   (desktop-conversation-view-widget conversation)))
+         (labels
+             ((check-policy (width &optional (geometry-p t))
+                (destructuring-bind
+                    (mode gutter activity orientation spacing chat-width)
+                    (desktop-shell-layout-policy width nil)
+                  (when geometry-p
+                    (desktop-shell-tests--check
+                     (if (eq mode :split)
+                         (desktop-shell-tests--side-by-side-p stage view root)
+                         (desktop-shell-tests--stacked-p stage view root))
+                     (format nil "the ~A layout at ~D pixels places companion and chat correctly"
+                             mode width)))
+                  (desktop-shell-tests--check
+                   (and (= (ecase orientation
+                             (:horizontal gtk:+orientation-horizontal+)
+                             (:vertical gtk:+orientation-vertical+))
+                           (gir:invoke (chat-page 'get-orientation)))
+                        (= spacing (gir:invoke (chat-page 'get-spacing))))
+                   (format nil "the ~D pixel layout applies its orientation and ~D pixel spacing"
+                           width spacing))
+                  (desktop-shell-tests--check
+                   (and (= gutter (gtk:widget-margin-start header))
+                        (= gutter (gtk:widget-margin-end header))
+                        (= gutter (gtk:widget-margin-start pages))
+                        (= gutter (gtk:widget-margin-end pages)))
+                   (format nil "the ~D pixel layout uses a ~D pixel page gutter"
+                           width gutter))
+                  (desktop-shell-tests--check
+                   (and (= activity
+                           (+ (gtk:widget-margin-start pages)
+                              (gtk:widget-margin-start activity-scroll)))
+                        (= activity
+                           (+ (gtk:widget-margin-end pages)
+                              (gtk:widget-margin-end activity-scroll)))
+                        (>= (gtk:widget-margin-start activity-scroll) 0))
+                   (format nil "the ~D pixel layout totals a ~D pixel Activity gutter"
+                           width activity))
+                  (desktop-shell-tests--check
+                   (and (zerop (gtk:widget-margin-start view))
+                        (zerop (gtk:widget-margin-end view)))
+                   (format nil "the ~D pixel layout leaves conversation margins to the pages"
+                           width))
+                  (when geometry-p
+                    (let* ((view-bounds  (desktop-shell-tests--bounds view root))
+                           (view-width   (and view-bounds
+                                              (- (third view-bounds)
+                                                 (first view-bounds))))
+                           (stage-bounds (desktop-shell-tests--bounds stage root)))
+                    (desktop-shell-tests--check
+                     (and view-bounds stage-bounds
+                          (<= 0 (first view-bounds))
+                          (<= (third view-bounds) (gtk:widget-width root))
+                          (<= (third stage-bounds) (gtk:widget-width root)))
+                     (format nil "the ~D pixel layout does not overflow horizontally"
+                             width))
+                    (desktop-shell-tests--check
+                     (and view-width (<= view-width chat-width))
+                     (format nil "chat stays within its ~D pixel allocation at ~D pixels"
+                             chat-width width))
+                    (when (= width 1180)
+                      (desktop-shell-tests--check
+                       (and (= 24 spacing)
+                            (= 24 (- (first view-bounds)
+                                     (third stage-bounds)))
+                            (= +desktop-avatar-size+
+                               (gtk:widget-width stage)))
+                       "the 1,180 pixel window keeps a 420 pixel companion and 24 pixel spacing")
+                      (desktop-shell-tests--check
+                       (and view-width (= 712 view-width))
+                       (format nil "the 1,180 pixel window allocates exactly 712 pixels to chat (actual ~A)"
+                               view-width)))))))
+              (wait-for-width (width attempts continuation)
+                (let* ((layout  (desktop-shell-layout shell))
+                       (ready-p (and (= width (gtk:widget-width window))
+                                     (= width
+                                        (desktop-shell-layout-width layout)))))
+                  (cond
+                    (ready-p
+                     (check-policy width)
+                     (funcall continuation))
+                    ((<= attempts 0)
+                     (desktop-shell-tests--check
+                      ready-p
+                      (format nil "the ~D pixel resize reaches the window and layout; window/layout ~D/~D"
+                              width
+                              (gtk:widget-width window)
+                              (desktop-shell-layout-width layout)))
+                     (check-policy width)
+                     (funcall continuation))
+                    (t
+                     (gtk:timeout-add
+                      20
+                      (lambda ()
+                        (wait-for-width width (1- attempts) continuation)
+                        nil))))))
+              (check-owner-layout (width)
+                (desktop-shell-layout-apply (desktop-shell-layout shell) width)
+                (check-policy width nil)))
+           (desktop-shell-tests--check
+            (equal '(1180 860)
+                   (multiple-value-list (gtk:window-default-size window)))
+            "the wide window starts at 1,180 by 860")
+           (wait-for-width
+            1180
+            25
+            (lambda ()
+              (desktop-shell-tests--check
+               (and (= 12 (gtk:widget-margin-start header))
+                    (= 12 (gtk:widget-margin-end header))
+                    (= 12 (gtk:widget-margin-start pages))
+                    (= 12 (gtk:widget-margin-end pages)))
+               "the 1,180 pixel window uses 12 pixel header and page margins")
+              (let ((paragraphs (desktop-shell-tests--named-widgets
+                                 view "desktop-chat-paragraph")))
+                (desktop-shell-tests--check
+                 (and paragraphs
+                      (every (lambda (label)
+                               (= +desktop-chat-message-width+
+                                  (gtk:label-max-width-chars
+                                   (desktop-widget-as label "Label"))))
+                             paragraphs))
+                 "message paragraphs keep the readable character width at 1,180 pixels"))
+              (check-owner-layout 1920)
+              (check-owner-layout 1179)
+              (check-owner-layout 2560)
+              (funcall close))))
+           nil))
+     :size '(1180 860)
+     :deferred-p t)
+    nil))
+
+(-> test-desktop-shell-focus-preserves-window () null)
+(defun test-desktop-shell-focus-preserves-window ()
+  "Focus and Hide change the layout, never the window size or composer state."
+  (let ((subscription (desktop-shell-tests--subscription)))
+    (desktop-shell-tests--with-shell-window
+     subscription
+     (lambda (window shell conversation operations avatar close)
+       (declare (ignore operations))
+       (let* ((root         (desktop-shell-widget shell))
+              (stage        (desktop-widget-find-by-name
+                             root "desktop-companion-stage"))
+              (toggle       (desktop-widget-find-by-name
+                             root "desktop-chat-toggle"))
+              (focus        (desktop-widget-find-by-name
+                             root "desktop-focus-chat"))
+              (compact      (desktop-widget-find-by-name
+                             root "desktop-compact-window"))
+              (page         (desktop-widget-find-by-name
+                             root "desktop-page-switch"))
+              (view         (desktop-conversation-view-widget conversation))
+              (buffer       (desktop-conversation-view-composer-buffer
+                             conversation))
+              (draft        "draft kept through layout")
+              (attachment   (list :capture-id "focus-attachment"
+                                  :pathname "/tmp/focus.png"))
+              (avatar-state (desktop-avatar-state avatar))
+              (default      (multiple-value-list
+                             (gtk:window-default-size window)))
+              (actual       (list (gtk:widget-width window)
+                                  (gtk:widget-height window))))
+         (setf (gtk:text-buffer-text buffer) draft)
+         (desktop-conversation-view--set-attachment-state conversation attachment)
+         (labels
+             ((check-unchanged (description)
+                (desktop-shell-tests--check
+                 (and (equal default
+                             (multiple-value-list
+                              (gtk:window-default-size window)))
+                      (equal actual
+                             (list (gtk:widget-width window)
+                                   (gtk:widget-height window))))
+                 description))
+              (check-preserved (description)
+                (desktop-shell-tests--check
+                 (and (equal draft (gtk:text-buffer-text buffer))
+                      (equal attachment
+                             (desktop-conversation-view-attachment conversation))
+                      (eq avatar-state (desktop-avatar-state avatar))
+                      (desktop-avatar-reduced-motion-p avatar))
+                 description)))
+           (desktop-shell-tests--check
+            (and toggle focus compact page)
+            "the shell installs its layout controls")
+           (desktop-shell-tests--check
+            (gtk:widget-visible-p stage)
+            "the companion starts visible")
+           (desktop-shell-tests--click toggle)
+           (desktop-shell-tests--check
+            (not (gtk:widget-visible-p view))
+            "the chat toggle folds the conversation away")
+           (check-unchanged "hiding chat leaves the window size unchanged")
+           (desktop-shell-tests--click focus)
+           (desktop-shell-tests--check
+            (gtk:widget-visible-p view)
+            "Focus reveals the folded conversation")
+           (desktop-shell-tests--check
+            (equal "Hide chat" (desktop-shell-tests--button-label toggle))
+            "Focus synchronizes the chat toggle to Hide chat")
+           (desktop-shell-tests--check
+            (not (gtk:widget-visible-p stage))
+            "Focus hides the companion")
+           (desktop-shell-tests--check
+            (desktop-shell-tests--has-css-class view "chat-focused")
+            "Focus marks the reading surface as focused")
+           (check-preserved
+            "Focus preserves the draft, attachment, and avatar mode")
+           (check-unchanged "Focus leaves the window size unchanged")
+           (desktop-shell-tests--click focus)
+           (desktop-shell-tests--check
+            (and (gtk:widget-visible-p stage)
+                 (equal "Focus chat" (desktop-shell-tests--button-label focus)))
+            "Show avatar restores the companion")
+           (check-preserved
+            "Show avatar preserves the draft, attachment, and avatar mode")
+           (check-unchanged "Show avatar leaves the window size unchanged")
+           (desktop-shell-tests--click page)
+           (desktop-shell-tests--click page)
+           (desktop-shell-tests--check
+            (and (eq :chat (desktop-shell-page shell))
+                 (gtk:widget-visible-p view))
+            "switching Activity and back returns to the conversation")
+           (check-preserved
+            "switching Activity and back preserves the composer and avatar")
+           (check-unchanged
+            "switching Activity and back leaves the window size unchanged")
+           (when compact
+             (desktop-shell-tests--click compact)
+             (desktop-shell-tests--check
+              (equal '(760 860)
+                     (multiple-value-list (gtk:window-default-size window)))
+              "Compact alone writes the expanded 760 by 860 default size")
+             (desktop-shell-tests--click toggle)
+             (desktop-shell-tests--click compact)
+             (desktop-shell-tests--check
+              (equal '(440 500)
+                     (multiple-value-list (gtk:window-default-size window)))
+              "Compact alone writes 440 by 500 when chat and Activity are hidden"))
+           (funcall close))))
+     :deferred-p t))
   nil)
 
 (-> test-desktop-shell-focus-sync () null)
@@ -1955,7 +2261,7 @@ windows immediately; a deferred test closes them from its own later callback."
     (test-call-with-function-replacements
      (list (list 'desktop-chat--seconds (lambda () now)))
      (lambda ()
-       (desktop-shell-tests--with-narrow-shell
+       (desktop-shell-tests--with-shell-window
         subscription
         (lambda (window shell conversation operations avatar close)
           (declare (ignore window operations avatar close))
@@ -2035,7 +2341,7 @@ the allocated bounds rather than the narrower content width."
          (snapshot     (append (desktop-shell-tests--readiness-snapshot :setup-needed)
                                (list :entries entries)))
          (subscription (desktop-shell-tests--subscription :snapshot snapshot)))
-    (desktop-shell-tests--with-narrow-shell
+    (desktop-shell-tests--with-shell-window
      subscription
      (lambda (window shell conversation operations avatar close)
        (declare (ignore operations))
