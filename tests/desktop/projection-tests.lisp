@@ -322,6 +322,22 @@
                    "a stale update does not overwrite the newest content")))
   nil)
 
+(-> test-desktop-projection-keeps-tool-detail () null)
+(defun test-desktop-projection-keeps-tool-detail ()
+  "A tool result updates the requested entry without losing its safe argument labels."
+  (let ((projection (desktop-projection-create))
+        (result     (list :tool-result :seq 11 :time 101 :call-id "call-1"
+                          :tool "shell.run" :status :ok :output "private")))
+    (desktop-projection-reset projection (list :sequence 0))
+    (desktop-projection-apply
+     projection (list :record :record (desktop-projection-tests--tool-call 10) :sequence 1))
+    (desktop-projection-apply projection (list :record :record result :sequence 2))
+    (let ((tool (first (getf (desktop-projection-state projection) :entries))))
+      (test-assert (and (equal "completed" (getf tool :summary))
+                        (equal "Arguments: command" (getf tool :detail)))
+                   "a completed tool keeps the argument labels of its request")))
+  nil)
+
 (-> test-desktop-projection-bounds-live-entries () null)
 (defun test-desktop-projection-bounds-live-entries ()
   "Live append keeps the history page bounds and never drops the active stream."
