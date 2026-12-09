@@ -23,6 +23,63 @@ normal startup. The active 0.67.66 heap was not restarted. History, saved
 generations, and the original pointer archived as
 =current-image-commit.retired-17c014d8.sexp= are available for recovery.
 
+** Cooperative desktop event dispatch
+
+- Problem: one GTK idle callback drained every queued frontend update. A
+  200-callback baseline completed in a single turn, leaving no opportunity
+  for another idle source between those callbacks.
+- Behavior: process at most 32 callbacks or approximately four milliseconds
+  per drain, then schedule pending FIFO work for another GTK idle turn.
+  The time limit is cooperative; one slow callback can exceed it. The
+  scheduled flag stays set across yields, with scheduling outside the lock.
+- Scope and location: one definition, =desktop-main-loop-dispatcher-drain=,
+  in desktop private image commit =15b905e9-5cea-4184-a4a6-bcc2afd36c94=.
+- Verification: 2,001 ordered callbacks completed in 63 batches, at most 32
+  callbacks per batch. Checks covered nested posting, 100 concurrent posts,
+  callback errors, time-budget yielding, close during a callback, and refused
+  post-close work. In a live GTK 200-callback check, another idle source ran
+  after callback 32, before completion. Draft text and avatar mode were
+  preserved. Clean-process replay passed with zero skipped definitions.
+- Removal condition: retire the override when tracked dispatch provides
+  cooperative bounded draining.
+
+** Focus chat reveals a folded conversation
+
+- Problem: using Focus chat after Hide chat hid the avatar without revealing
+  the conversation.
+- Behavior: entering focused chat reveals a folded conversation, synchronizes
+  the Hide chat control, and updates window layout and reading width.
+- Scope and location: two definitions in desktop private image commit
+  =57c21b31-9dd7-487e-95a8-84c963550de1=. The shell polish hook installs one
+  reveal callback per focus control, including in an already running shell.
+- Verification: a newly constructed GTK shell exercised ten visibility states
+  through its real button signals, including Hide chat followed by Focus chat,
+  Show avatar, repeated installation, and folding while focused. Draft text
+  was checked throughout. Live installation preserved the draft and visibility
+  mode. Clean-process replay passed with zero skipped definitions.
+- Removal condition: retire the callback when tracked focus controls reveal
+  hidden conversations directly.
+
+** Desktop chat readability and action hierarchy
+
+- Problem: the wallpaper showed through chat text, secondary status text was
+  faint, and occasional header actions and wide Copy buttons used space.
+- Behavior: chat has an opaque dark surface, brighter status and keyboard
+  hints, and compact text-labeled Copy buttons with their existing feedback.
+  The native More popover contains Capabilities, Compact and Hide/Show chat.
+  Activity/Back and Focus chat stay in the main header. The large companion
+  and full-width focused-chat policies are unchanged.
+- Scope and location: four definitions in desktop private image commit
+  =77c83dfa-6b39-4a78-bfdf-fed9770e91d3=. No tracked runtime source changes.
+- Verification: the combined stylesheet parsed without errors. A detached GTK
+  fixture exercised all three retained action callbacks after reparenting,
+  native autohide configuration and repeated menu installation. Repeated
+  theme loading retained one provider. Live Copy controls measured 43 pixels
+  wide instead of 66. The live installation preserved the draft and avatar
+  mode. Clean-process replay passed with zero skipped definitions.
+- Removal condition: retire the overrides when tracked desktop styling and
+  action organization provide these refinements.
+
 ** Full-width focused desktop chat
 
 - Problem: the centered 960-pixel companion column also constrained focused
