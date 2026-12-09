@@ -933,7 +933,8 @@
   test-resume-context)
 
 (define-test-suite self-review
-  test-self-review-reminder)
+  test-self-review-reminder
+  test-self-scenario-catalog)
 
 (define-test-suite skill
   skill-tests--roots-and-rendering
