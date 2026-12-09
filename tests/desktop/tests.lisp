@@ -21,6 +21,7 @@
     test-desktop-projection-projects-display-records
     test-desktop-projection-semantic-entries
     test-desktop-projection-ignores-stale-entry-update
+    test-desktop-projection-bounds-live-entries
     test-desktop-projection-keeps-stream-for-submission-finish
     test-desktop-projection-clears-completed-stream
     test-desktop-portal-capture

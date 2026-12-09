@@ -322,6 +322,57 @@
                    "a stale update does not overwrite the newest content")))
   nil)
 
+(-> test-desktop-projection-bounds-live-entries () null)
+(defun test-desktop-projection-bounds-live-entries ()
+  "Live append keeps the history page bounds and never drops the active stream."
+  (let ((projection (desktop-projection-create))
+        (limit      *application-client-conversation-history-limit*)
+        (sequence   0))
+    (labels ((entries ()
+               (getf (desktop-projection-state projection) :entries))
+
+             (ids ()
+               (mapcar (lambda (entry) (getf entry :id)) (entries)))
+
+             (stream-row ()
+               (find-if (lambda (entry) (getf entry :streaming-p)) (entries)))
+
+             (apply-event (event)
+               (desktop-projection-apply
+                projection (append event (list :sequence (incf sequence)))))
+
+             (send (record-sequence text)
+               (apply-event (list :record :record
+                                  (list :message :seq record-sequence :time 100
+                                        :role :user :content text)))))
+      (desktop-projection-reset projection (list :sequence 0))
+      (loop for record-sequence from 1 to (+ limit 5)
+            do (send record-sequence "row"))
+      (test-assert (and (eql limit (length (entries)))
+                        (equal "record:6" (first (ids))))
+                   "live append keeps only the newest page of entries")
+      (apply-event (list :text :delta "Live"))
+      (let ((stream-id (getf (stream-row) :id)))
+        (loop for record-sequence from 1000 below (+ 1000 limit)
+              do (send record-sequence "queued"))
+        (test-assert (and stream-id
+                          (equal stream-id (getf (stream-row) :id))
+                          (eql limit (length (entries))))
+                     "the active streaming row outlives older entries at the bound")
+        (apply-event (list :text :delta " reply"))
+        (test-assert (and (equal stream-id (getf (stream-row) :id))
+                          (equal "Live reply" (getf (stream-row) :text)))
+                     "the bounded stream keeps its identity and text"))
+      (desktop-projection-reset projection (list :sequence sequence))
+      (let ((text (make-string
+                   (floor *application-client-conversation-history-character-limit* 2)
+                   :initial-element #\a)))
+        (loop for record-sequence from 1 to 3
+              do (send record-sequence text))
+        (test-assert (equal '("record:2" "record:3") (ids))
+                     "live append drops the oldest entries beyond the character budget"))))
+  nil)
+
 (-> test-desktop-projection-keeps-stream-for-submission-finish () null)
 (defun test-desktop-projection-keeps-stream-for-submission-finish ()
   "Only a finished turn clears a live streaming row."

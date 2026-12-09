@@ -267,6 +267,36 @@ The row is named by the event SEQUENCE that began the stream."
           (getf next :streaming-text) "")
     next))
 
+(-> desktop-projection--bound-entries (list) list)
+(defun desktop-projection--bound-entries (entries)
+  "Return ENTRIES without the oldest ones beyond the history page bounds.
+
+Live append follows the overflow rule of a history page: the newest entries fit
+the entry and semantic character limits, and the newest entry stays even when
+it alone exceeds them. An active streaming row is never dropped, so its
+identity survives."
+  (let* ((streaming (remove-if-not (lambda (entry) (getf entry :streaming-p)) entries))
+         (room      (- *application-client-conversation-history-limit* (length streaming)))
+         (remaining (- *application-client-conversation-history-character-limit*
+                       (reduce #'+ streaming
+                               :key #'application-client-conversation-history--entry-size)))
+         (count     0)
+         (full-p    nil)
+         (kept      nil))
+    (dolist (entry (reverse entries) kept)
+      (let ((size (application-client-conversation-history--entry-size entry)))
+        (cond
+          ((getf entry :streaming-p)
+           (push entry kept))
+          (full-p
+           nil)
+          ((or (zerop count) (and (< count room) (<= size remaining)))
+           (incf count)
+           (decf remaining size)
+           (push entry kept))
+          (t
+           (setf full-p t)))))))
+
 (-> desktop-projection--apply-event (list keyword list integer) list)
 (defun desktop-projection--apply-event (state kind fields sequence)
   "Apply one validated event KIND with FIELDS and SEQUENCE to STATE."
@@ -323,6 +353,9 @@ The row is named by the event SEQUENCE that began the stream."
              (setf (getf next :status) :idle)
              (setf (getf next :avatar) :idle))
            (setf (getf next :avatar) :thinking))))
+    (when (member kind '(:record :text))
+      (setf (getf next :entries)
+            (desktop-projection--bound-entries (getf next :entries))))
     next))
 
 (-> desktop-projection--valid-event-p (keyword list) boolean)
