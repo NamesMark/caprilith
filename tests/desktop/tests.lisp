@@ -117,6 +117,7 @@
     test-desktop-shell-completed-plan-in-activity
     test-desktop-shell-approval-scrolls-into-view
     test-desktop-shell-readiness
+    test-desktop-shell-console-once
     test-desktop-shell-missing-world
     test-desktop-shell-failure-recovery
     test-desktop-shell-failed-turn-retry

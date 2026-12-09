@@ -1113,6 +1113,59 @@ windows immediately; a deferred test closes them from its own later callback."
     (test-assert (not launched-p) "no readiness state starts a world"))
   nil)
 
+(-> test-desktop-shell-console-once () null)
+(defun test-desktop-shell-console-once ()
+  "Open setup console launches one terminal at a time until its launch returns."
+  (let ((subscription
+          (desktop-shell-tests--subscription
+           :snapshot (desktop-shell-tests--readiness-snapshot :setup-needed)))
+        (consoles 0)
+        (fail-p   nil)
+        (tasks    nil))
+    (test-call-with-function-replacements
+     (list
+      (list 'desktop-capabilities-console-open
+            (lambda (view &rest arguments)
+              (declare (ignore view arguments))
+              (incf consoles)
+              (when fail-p
+                (error 'desktop-operations-error :message "no terminal"))
+              t)))
+     (lambda ()
+       (desktop-shell-tests--with-shell
+        subscription
+        (lambda (shell)
+          (let* ((widget       (desktop-shell-widget shell))
+                 (conversation (desktop-shell-conversation-view shell))
+                 (console      (desktop-shell-tests--recovery-button widget :console)))
+            (flet ((finish ()
+                     (when tasks
+                       (funcall (pop tasks)))
+                     (desktop-main-loop-dispatcher-drain
+                      (desktop-conversation-view-dispatcher conversation))))
+              (setf (desktop-conversation-view-worker-function conversation)
+                    (lambda (function) (push function tasks)))
+              (desktop-shell-tests--click console)
+              (desktop-shell-tests--click console)
+              (desktop-shell-tests--check
+               (and (eql 1 (length tasks)) (not (gtk:widget-sensitive-p console)))
+               "repeated Open setup console clicks schedule one launch")
+              (finish)
+              (desktop-shell-tests--check
+               (and (eql 1 consoles) (gtk:widget-sensitive-p console))
+               "Open setup console is available again once its launch returns")
+              (setf fail-p t)
+              (desktop-shell-tests--click console)
+              (finish)
+              (desktop-shell-tests--check
+               (and (eql 2 consoles)
+                    (gtk:widget-sensitive-p console)
+                    (equal "The setup console could not open."
+                           (gtk:label-label
+                            (desktop-conversation-view-status-label conversation))))
+               "a failed launch says so and offers the console again"))))))))
+  nil)
+
 (-> test-desktop-shell-missing-world () null)
 (defun test-desktop-shell-missing-world ()
   "A missing world shows the autolith command, copies it, and retries attachment once per click."

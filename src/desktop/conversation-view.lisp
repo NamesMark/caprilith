@@ -1288,18 +1288,28 @@ view busy after the cancelled one ends."
 
 (-> desktop-conversation-view-open-console (desktop-conversation-view) null)
 (defun desktop-conversation-view-open-console (view)
-  "Open VIEW's channel in the Full console, where provider sign-in happens."
-  (desktop-conversation-view--post-worker
-   view
-   (lambda ()
-     (handler-case
-         (desktop-capabilities-console-open view)
-       (error ()
+  "Open VIEW's channel in the Full console, where provider sign-in happens.
+
+Clicks are ignored until the launch returns, so one click opens one terminal."
+  (unless (member :console (desktop-conversation-view-recovery-pending view))
+    (push :console (desktop-conversation-view-recovery-pending view))
+    (desktop-conversation-view--post-worker
+     view
+     (lambda ()
+       (let ((opened-p (handler-case
+                           (desktop-capabilities-console-open view)
+                         (error ()
+                           nil))))
          (desktop-conversation-view--post-main
           view
           (lambda ()
-            (desktop-conversation-view--set-status
-             view "The setup console could not open.")))))))
+            (setf (desktop-conversation-view-recovery-pending view)
+                  (remove :console (desktop-conversation-view-recovery-pending view)))
+            (desktop-conversation-view--render view)
+            (unless opened-p
+              (desktop-conversation-view--set-status
+               view "The setup console could not open.")))))))
+    (desktop-conversation-view--render view))
   nil)
 
 (-> desktop-conversation-view-cancel-turn (desktop-conversation-view) null)
