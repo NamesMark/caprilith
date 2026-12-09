@@ -214,21 +214,17 @@ Markup is parsed only when MARKUP-P, and TEXT must then be generated markup."
 
 (-> desktop-conversation-view--message-label (t) string)
 (defun desktop-conversation-view--message-label (message)
-  "Return the display-safe history row text for MESSAGE."
+  "Return the display-safe history row text for MESSAGE, without a role label."
   (if (listp message)
       (let* ((properties (if (evenp (length message)) message (rest message)))
-             (role       (getf properties :role))
              (text       (or (getf properties :text)
                              (getf properties :content)))
              (images     (getf properties :images)))
         (cond
           ((and (stringp text) (plusp (length text)))
-           (let ((label (if role
-                            (format nil "~A: ~A" role text)
-                            text)))
-             (if images
-                 (format nil "~A [~D image~:P attached]" label (length images))
-                 label)))
+           (if images
+               (format nil "~A [~D image~:P attached]" text (length images))
+               text))
           (images
            "Image attachment")
           (t
@@ -239,7 +235,8 @@ Markup is parsed only when MARKUP-P, and TEXT must then be generated markup."
 (defun desktop-chat-render-message (message &key streaming-p)
   "Return a read-only widget for MESSAGE, rich for assistant text and plain otherwise.
 
-STREAMING-P names the widget so the active surface can be told from finished ones."
+STREAMING-P names the widget so the active surface can be told from finished ones.
+A user message carries the user-message style class in place of a role label."
   (let* ((properties (if (and (listp message) (evenp (length message)))
                          message
                          nil))
@@ -251,5 +248,9 @@ STREAMING-P names the widget so the active surface can be told from finished one
           (setf (gtk:widget-name body)
                 (if streaming-p "desktop-chat-streaming" "desktop-chat-message"))
           body)
-        (desktop-chat--make-label "desktop-chat-plain"
-                                  (desktop-conversation-view--message-label message)))))
+        (let ((label (desktop-chat--make-label
+                      "desktop-chat-plain"
+                      (desktop-conversation-view--message-label message))))
+          (when (member (getf properties :role) '(:user "user") :test #'equal)
+            (gtk:widget-add-css-class label "user-message"))
+          label))))

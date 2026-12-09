@@ -1443,14 +1443,14 @@ two") (:bullets ("item")))
                  (gtk:widget-name
                   (desktop-chat-render-message message :streaming-p t)))
           "a streaming message names its active surface")
-         (desktop-conversation-tests--check
-          (equal "USER: **x**"
-                 (gtk:label-text
-                  (first (desktop-conversation-tests--labels
-                          (desktop-chat-render-message
-                           '(:role :user :text "**x**"))
-                          "desktop-chat-plain"))))
-          "user text stays plain")
+         (let ((user (first (desktop-conversation-tests--labels
+                             (desktop-chat-render-message '(:role :user :text "**x**"))
+                             "desktop-chat-plain"))))
+           (desktop-conversation-tests--check
+            (and user
+                 (equal "**x**" (gtk:label-text user))
+                 (member "user-message" (gtk:widget-css-classes user) :test #'equal))
+            "user text stays plain and is marked by style rather than a role prefix"))
          (test-call-with-function-replacements
           (list (list 'desktop-chat--write-clipboard
                       (lambda (widget text)
@@ -1574,7 +1574,7 @@ unfinished" :sequence 4))
                  (equal "earlier"
                         (desktop-conversation-tests--label-text
                          (gtk:list-box-get-row-at-index history 0)))
-                 (equal "USER: question"
+                 (equal "question"
                         (desktop-conversation-tests--label-text
                          (gtk:list-box-get-row-at-index history 1))))
             "reordered entries rebuild the rows in the new order"))))))

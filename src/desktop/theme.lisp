@@ -265,6 +265,11 @@ button:hover { background-color: rgba(65, 77, 104, 0.76); }
 }
 #desktop-conversation-nav { margin-bottom: 6px; }
 #desktop-history-list row { margin: 3px 0; padding: 8px 10px; }
+#desktop-chat-plain.user-message {
+  color: #D9D2FF;
+  border-left: 2px solid rgba(156, 140, 255, 0.6);
+  padding-left: 10px;
+}
 #desktop-composer { padding: 10px 12px; border-radius: 12px; }
 #desktop-shell-header button { min-width: 56px; }
 
