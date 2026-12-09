@@ -461,7 +461,15 @@
          (dolist (record (list (list :provider-item :seq 3 :wire-json "not json")
                                (list :tool-state :seq 4)))
            (test-assert (null (application-client-conversation-history--record record))
-                        "unknown or malformed records return no entry")))
+                        "unknown or malformed records return no entry"))
+         (test-assert
+          (null (application-client-conversation-history--record
+                 (list :provider :seq 6
+                       :metadata (list :knowledge
+                                       (list :facts 0 :fact-characters 0
+                                             :changes 0 :change-characters 0
+                                             :tool-calls 1)))))
+          "a request that recalled no facts or changes invents no memory entry"))
        (let ((long (make-string 9000 :initial-element #\a)))
          (let ((entry (application-client-conversation-history--entry
                        (list :message :seq 5) :memory "record:5"

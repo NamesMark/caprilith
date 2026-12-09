@@ -366,16 +366,20 @@
 
 (-> application-client-conversation-history--memory (list) (option list))
 (defun application-client-conversation-history--memory (record)
-  "Project the recall counters and short identifiers of provider metadata RECORD."
-  (let ((knowledge (getf (getf (rest record) :metadata) :knowledge)))
-    (when (consp knowledge)
+  "Project the recall counters and short identifiers of provider metadata RECORD.
+
+A request that only called memory tools recalled nothing, so it projects no
+entry; its calls already appear as tool entries."
+  (let* ((knowledge (getf (getf (rest record) :metadata) :knowledge))
+         (facts     (and (consp knowledge) (or (getf knowledge :facts) 0)))
+         (changes   (and (consp knowledge) (or (getf knowledge :changes) 0))))
+    (when (or (typep facts '(integer 1)) (typep changes '(integer 1)))
       (let ((ids (remove-if-not #'application-client-conversation-history--token-p
                                 (getf knowledge :ids))))
         (application-client-conversation-history--entry
          record :memory (application-client-conversation-history--record-identifier record)
          :title   "Memory recalled"
-         :summary (format nil "~D fact~:P, ~D change~:P"
-                          (or (getf knowledge :facts) 0) (or (getf knowledge :changes) 0))
+         :summary (format nil "~D fact~:P, ~D change~:P" facts changes)
          :detail  (when ids
                     (format nil "Memory IDs: ~{~A~^, ~}" ids)))))))
 
