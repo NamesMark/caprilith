@@ -8,6 +8,12 @@
     (:grin   "grin.png"   16 240 384  8))
   "The one-shot reaction strips, their frame counts, cell sizes, and rates.")
 
+;;; Arrive and wake resolve out of glitch transitions, the look of the error
+;;; state, so only their final frame is a calm representative still.
+
+(defparameter +desktop-reaction-settling-clips+ '(:arrive :wake)
+  "The reactions whose reduced-motion still is their final, settled frame.")
+
 (-> desktop-reaction-start (keyword integer integer) list)
 (defun desktop-reaction-start (clip generation sequence)
   "Return a reaction playing CLIP, started at projection SEQUENCE.
@@ -31,7 +37,10 @@ Reduced motion names one static :frame in place of an animation."
     (list :state      base
           :clip       clip
           :generation (if clip (getf reaction :generation) 0)
-          :frame      (and frames reduced-motion-p (floor frames 2)))))
+          :frame      (and frames reduced-motion-p
+                           (if (member clip +desktop-reaction-settling-clips+)
+                               (1- frames)
+                               (floor frames 2))))))
 
 (-> desktop-reaction-complete (t integer) t)
 (defun desktop-reaction-complete (reaction generation)

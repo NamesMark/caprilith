@@ -605,14 +605,14 @@
     (test-assert (eql 8 (getf (desktop-reaction-select :idle reaction 10 t)
                               :frame))
                  "reduced motion picks grin's static middle frame")
-    (test-assert (eql 7 (getf (desktop-reaction-select
-                               :idle (desktop-reaction-start :arrive 1 10) 10 t)
-                              :frame))
-                 "reduced motion picks arrive's static middle frame")
-    (test-assert (eql 6 (getf (desktop-reaction-select
-                               :idle (desktop-reaction-start :wake 1 10) 10 t)
-                              :frame))
-                 "reduced motion picks wake's static middle frame")
+    (test-assert (eql 13 (getf (desktop-reaction-select
+                                :idle (desktop-reaction-start :arrive 1 10) 10 t)
+                               :frame))
+                 "reduced motion picks arrive's settled final frame, not a glitch transition")
+    (test-assert (eql 12 (getf (desktop-reaction-select
+                                :idle (desktop-reaction-start :wake 1 10) 10 t)
+                               :frame))
+                 "reduced motion picks wake's settled final frame, not a glitch transition")
     (test-assert (eq reaction (desktop-reaction-complete reaction 2))
                  "a stale completion leaves the newer reaction alone")
     (test-assert (null (desktop-reaction-complete reaction 3))
