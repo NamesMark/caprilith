@@ -271,30 +271,56 @@ The row is named by the event SEQUENCE that began the stream."
           (getf next :streaming-text) "")
     next))
 
+(-> desktop-projection--fit-entry (list (integer 0)) list)
+(defun desktop-projection--fit-entry (entry budget)
+  "Return ENTRY with its :text cut to fit BUDGET semantic characters.
+
+The cut is the one a history page applies to its newest entry. ENTRY is
+returned unchanged when it fits or carries no text."
+  (let ((size (application-client-conversation-history--entry-size entry))
+        (text (getf entry :text)))
+    (if (or (<= size budget) (not (stringp text)))
+        entry
+        (let ((fitted (copy-list entry)))
+          (setf (getf fitted :text)
+                (bounded-string text :limit (max 0 (- budget (- size (length text))))))
+          fitted))))
+
 (-> desktop-projection--bound-entries (list) list)
 (defun desktop-projection--bound-entries (entries)
   "Return ENTRIES without the oldest ones beyond the history page bounds.
 
 Live append follows the overflow rule of a history page: the newest entries fit
-the entry and semantic character limits, and the newest entry stays even when
-it alone exceeds them. An active streaming row is never dropped, so its
-identity survives."
-  (let* ((streaming (remove-if-not (lambda (entry) (getf entry :streaming-p)) entries))
+the entry and semantic character limits, and the newest entry is cut to fit
+when it alone exceeds the character limit. An active streaming row is never
+dropped, so its identity survives, and it is cut to fit the character limit."
+  (let* ((budget    *application-client-conversation-history-character-limit*)
+         (fitted    (mapcar (lambda (entry)
+                              (if (getf entry :streaming-p)
+                                  (desktop-projection--fit-entry entry budget)
+                                  entry))
+                            entries))
+         (streaming (remove-if-not (lambda (entry) (getf entry :streaming-p)) fitted))
          (room      (- *application-client-conversation-history-limit* (length streaming)))
-         (remaining (- *application-client-conversation-history-character-limit*
-                       (reduce #'+ streaming
-                               :key #'application-client-conversation-history--entry-size)))
+         (remaining (max 0 (- budget
+                              (reduce #'+ streaming
+                                      :key #'application-client-conversation-history--entry-size))))
          (count     0)
          (full-p    nil)
          (kept      nil))
-    (dolist (entry (reverse entries) kept)
+    (dolist (entry (reverse fitted) kept)
       (let ((size (application-client-conversation-history--entry-size entry)))
         (cond
           ((getf entry :streaming-p)
            (push entry kept))
           (full-p
            nil)
-          ((or (zerop count) (and (< count room) (<= size remaining)))
+          ((zerop count)
+           (let ((newest (desktop-projection--fit-entry entry remaining)))
+             (incf count)
+             (decf remaining (application-client-conversation-history--entry-size newest))
+             (push newest kept)))
+          ((and (< count room) (<= size remaining))
            (incf count)
            (decf remaining size)
            (push entry kept))
