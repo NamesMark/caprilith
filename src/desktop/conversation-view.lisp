@@ -611,7 +611,8 @@ submission is summarized but never resent as text only."
 The note carries :TEXT, :ACTIONS, :COMMAND-P and :ATTENTION-P. SILENT-SECONDS
 is how long a busy turn has gone without a channel event. FAILED-SUBMISSION is
 the retained local record of the failed id, and FAILED-RETRY-P says whether
-Retry may safely resend it."
+Retry may safely resend it. A failed submission without text carried only a
+screenshot."
   (let ((readiness (getf (getf (getf state :client-state) :provider-readiness) :status)))
     (cond
       (world-missing-p
@@ -643,15 +644,18 @@ Retry may safely resend it."
        (list :text        (desktop-chat--setup-text state)
              :actions     '(:settings :console)
              :attention-p t))
-      ((and failed-submission
-            (non-empty-string-p (getf failed-submission :text)))
-       (let ((quoted (bounded-string
-                      (substitute #\Space #\Newline (getf failed-submission :text))
-                      :limit +desktop-chat-quote-limit+)))
-         (list :text        (if failed-retry-p
-                                (format nil "The message \"~A\" failed. Retry sends it again as a new message."
-                                        quoted)
-                                (format nil "The message \"~A\" failed." quoted))
+      (failed-submission
+       (let* ((text   (getf failed-submission :text))
+              (quoted (bounded-string (substitute #\Space #\Newline text)
+                                      :limit +desktop-chat-quote-limit+)))
+         (list :text        (cond
+                              ((zerop (length text))
+                               "Your screenshot message failed.")
+                              (failed-retry-p
+                               (format nil "The message \"~A\" failed. Retry sends it again as a new message."
+                                       quoted))
+                              (t
+                               (format nil "The message \"~A\" failed." quoted)))
                :actions     (when failed-retry-p '(:retry-turn))
                :attention-p t)))
       ((eq readiness :stored-unverified)

@@ -1573,6 +1573,46 @@ windows immediately; a deferred test closes them from its own later callback."
                "Retry queues behind busy work instead of steering it"))))))))
   nil)
 
+(-> test-desktop-shell-failed-screenshot () null)
+(defun test-desktop-shell-failed-screenshot ()
+  "A failed screenshot-only message gets a concise safe summary without Retry."
+  (let* ((snapshot     (desktop-shell-tests--readiness-snapshot :verified))
+         (subscription (desktop-shell-tests--subscription :snapshot snapshot))
+         (calls        nil))
+    (test-call-with-function-replacements
+     (list
+      (list 'desktop-subscription-submit
+            (lambda (subscription text &key submission-id &allow-other-keys)
+              (declare (ignore subscription))
+              (push (list :text text :id submission-id) calls)
+              submission-id)))
+     (lambda ()
+       (desktop-shell-tests--with-shell
+        subscription
+        (lambda (shell)
+          (let* ((widget       (desktop-shell-widget shell))
+                 (conversation (desktop-shell-conversation-view shell))
+                 (projection   (desktop-conversation-view-projection conversation)))
+            (flet ((apply-event (event)
+                     (desktop-projection-apply projection event)
+                     (desktop-conversation-view--render conversation)))
+              (desktop-conversation-view--set-attachment-state
+               conversation (list :capture-id "capture-1" :pathname "/tmp/screen.png"))
+              (desktop-conversation-view-submit conversation)
+              (desktop-main-loop-dispatcher-drain
+               (desktop-conversation-view-dispatcher conversation))
+              (apply-event (desktop-shell-tests--aborted-turn
+                            "AUTOLITH::PROVIDER-RESULT-REJECTED" 1))
+              (apply-event (desktop-shell-tests--finished (getf (first calls) :id) :failed 2))
+              (desktop-shell-tests--check
+               (and (eql 1 (length calls))
+                    (equal "" (getf (first calls) :text))
+                    (equal "Your screenshot message failed."
+                           (desktop-shell-tests--recovery-text widget))
+                    (null (desktop-shell-tests--recovery-actions widget)))
+               "a failed screenshot-only message is summarized without Retry or raw failure text"))))))))
+  nil)
+
 (defparameter +desktop-shell-tests-submission-history-limit+ 8
   "The view may retain at most this many of its own submissions for failure summaries.")
 
