@@ -48,7 +48,7 @@
 (defun self-scenario-tests--circular-input ()
   "Return a runner input that is not portable data."
   (let ((value (list :loop)))
-    (setf (cdr value) value)
+    (setf (rest value) value)
     value))
 
 (-> test-self-scenario-catalog () null)
@@ -111,6 +111,10 @@
         (setf (getf (first invalid) :input)
               (self-scenario-tests--circular-input))
         (rejects-p invalid "a scenario with non-portable input is rejected"))
+      (let ((invalid (copy-tree catalog)))
+        (setf (getf (first invalid) :input)
+              (list :callback (lambda () nil)))
+        (rejects-p invalid "a scenario with a function input leaf is rejected"))
       (let ((invalid (copy-tree catalog)))
         (setf (getf (first invalid) :title)
               (make-string (1+ self-scenario-tests--title-limit)

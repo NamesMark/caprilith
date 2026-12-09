@@ -8,6 +8,9 @@
 (defparameter *self-scenario-input-depth-limit* 128
   "The maximum nesting depth of portable scenario input and expectation data.")
 
+(defparameter *self-scenario-node-limit* 262144
+  "The maximum number of nodes one scenario catalog validation walks.")
+
 (defparameter *self-scenario-catalog*
   (list
    (list :id     :scripted-provider-tool-use
@@ -76,20 +79,26 @@ implementations live in the test harness, never in this catalog.")
          :tool-name "self.evaluate"
          :pathname  nil))
 
+(-> self-scenario--grammar () source-grammar)
+(defun self-scenario--grammar ()
+  "Return the readable-data grammar the scenario catalog must satisfy."
+  (make-source-grammar
+   :label         "The scenario catalog"
+   :maximum-depth *self-scenario-input-depth-limit*
+   :maximum-nodes *self-scenario-node-limit*
+   :allowed-atom-predicate
+   (lambda (value)
+     (or (null value) (eq value t) (keywordp value)
+         (stringp value) (numberp value)))))
+
 (-> self-scenario--portable-p (t) boolean)
 (defun self-scenario--portable-p (value)
-  "Return true when VALUE is bounded proper portable data."
+  "Return true when VALUE is bounded readable data with no opaque leaves."
   (handler-case
       (progn
-        (portable-value-map
-         value
-         (lambda (item child)
-           (declare (ignore child))
-           item)
-         :proper-lists-p t
-         :maximum-depth  *self-scenario-input-depth-limit*)
+        (validate-tree value (self-scenario--grammar))
         t)
-    (portable-value-error ()
+    (sexp-config-error ()
       nil)))
 
 (-> self-scenario--validate-entry (t list hash-table) null)
