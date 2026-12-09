@@ -124,6 +124,7 @@
     test-desktop-shell-readiness-follows-model
     test-desktop-shell-stalled-turn
     test-desktop-shell-stalled-turn-remap
+    test-desktop-shell-cancel-queued-turn
     test-desktop-shell-recovery-layout
     test-desktop-capri-sprite-clips
     test-desktop-capri-frame-timing

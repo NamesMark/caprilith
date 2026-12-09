@@ -1232,7 +1232,9 @@ can reveal the stall."
   "Remember when STATE's busy turn last produced a channel event.
 
 Any event counts as progress because the world publishes no separate
-heartbeat. A turn waiting on an approval is waiting on the user, not stalled."
+heartbeat. A turn waiting on an approval is waiting on the user, not stalled.
+Progress also ends a spent Cancel turn, because a queued turn can keep the
+view busy after the cancelled one ends."
   (let ((sequence (getf state :sequence)))
     (cond
       ((not (and (eq (getf state :connection-state) :ready)
@@ -1243,7 +1245,9 @@ heartbeat. A turn waiting on an approval is waiting on the user, not stalled."
              (remove :cancel (desktop-conversation-view-recovery-pending view))))
       ((not (eql sequence (first (desktop-conversation-view-progress view))))
        (setf (desktop-conversation-view-progress view)
-             (cons sequence (desktop-chat--seconds)))
+             (cons sequence (desktop-chat--seconds))
+             (desktop-conversation-view-recovery-pending view)
+             (remove :cancel (desktop-conversation-view-recovery-pending view)))
        (desktop-conversation-view--watch-progress view))))
   nil)
 

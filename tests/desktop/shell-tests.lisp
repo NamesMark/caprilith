@@ -1752,6 +1752,58 @@ windows immediately; a deferred test closes them from its own later callback."
                "a later stalled turn can be cancelled again"))))))))
   nil)
 
+(-> test-desktop-shell-cancel-queued-turn () null)
+(defun test-desktop-shell-cancel-queued-turn ()
+  "An accepted Cancel turn ends with its turn, so a stalled queued turn can be cancelled."
+  (let ((subscription
+          (desktop-shell-tests--subscription
+           :snapshot (desktop-shell-tests--readiness-snapshot :verified)))
+        (now      1000)
+        (commands nil))
+    (test-call-with-function-replacements
+     (list
+      (list 'desktop-chat--seconds (lambda () now))
+      (list 'desktop-subscription-call
+            (lambda (subscription command &rest arguments)
+              (declare (ignore subscription arguments))
+              (push command commands)
+              (list :ok t :accepted-p t))))
+     (lambda ()
+       (desktop-shell-tests--with-shell
+        subscription
+        (lambda (shell)
+          (let* ((widget       (desktop-shell-widget shell))
+                 (conversation (desktop-shell-conversation-view shell))
+                 (projection   (desktop-conversation-view-projection conversation))
+                 (cancel       (desktop-shell-tests--recovery-button widget :cancel)))
+            (labels ((render-at (seconds)
+                       (setf now seconds)
+                       (desktop-conversation-view--render conversation))
+
+                     (apply-event (event seconds)
+                       (desktop-projection-apply projection event)
+                       (render-at seconds))
+
+                     (cancel-available-p ()
+                       (and (member :cancel (desktop-shell-tests--recovery-actions widget))
+                            (gtk:widget-sensitive-p cancel))))
+              (apply-event '(:status :status :working :sequence 1) 1000)
+              (render-at 1040)
+              (when (cancel-available-p)
+                (desktop-shell-tests--click cancel))
+              (desktop-main-loop-dispatcher-drain
+               (desktop-conversation-view-dispatcher conversation))
+              (desktop-shell-tests--check
+               (and (equal '(:cancel) commands) (not (gtk:widget-sensitive-p cancel)))
+               "an accepted cancellation holds Cancel turn")
+              (apply-event '(:work-finished :kind :turn :idle-p nil :sequence 2) 1041)
+              (apply-event '(:status :status :working :sequence 3) 1042)
+              (render-at 1080)
+              (desktop-shell-tests--check
+               (cancel-available-p)
+               "a stalled queued turn offers Cancel turn again"))))))))
+  nil)
+
 (-> test-desktop-shell-stalled-turn-remap () null)
 (defun test-desktop-shell-stalled-turn-remap ()
   "A turn that stalls while the chat is hidden shows its stall once the chat is shown again."
