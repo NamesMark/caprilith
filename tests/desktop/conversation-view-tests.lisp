@@ -1365,6 +1365,12 @@ plain"))
    (equal '((:paragraph "<b>x</b> & <span foreground=\"red\">y"))
           (desktop-chat-markdown-blocks "<b>x</b> & <span foreground=\"red\">y"))
    "markup-like text stays a literal paragraph")
+  (test-assert
+   (equal '((:paragraph "one
+two") (:bullets ("item")))
+          (desktop-chat-markdown-blocks
+           (format nil "one~C~%two~C~%~C~%- item~C~%" #\Return #\Return #\Return #\Return)))
+   "CRLF line endings parse like LF and leave no carriage return to display")
   (test-assert (null (desktop-chat-markdown-blocks ""))
                "empty text has no blocks")
   (let ((long (make-string (1+ +desktop-chat-rich-limit+) :initial-element #\a)))

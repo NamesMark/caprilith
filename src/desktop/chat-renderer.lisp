@@ -49,7 +49,10 @@
 (defun desktop-chat-markdown-blocks (text)
   "Return TEXT as (:paragraph string), (:code string) and (:bullets strings) blocks.
 
-An unterminated fence runs to the end of TEXT so streaming code stays code."
+Carriage returns are dropped, so CRLF text parses like LF text and shows no
+replacement character. An unterminated fence runs to the end of TEXT so
+streaming code stays code."
+  (setf text (remove #\Return text))
   (when (> (length text) +desktop-chat-rich-limit+)
     (return-from desktop-chat-markdown-blocks (list (list :paragraph text))))
   (let ((blocks    nil)
