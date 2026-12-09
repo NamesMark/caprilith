@@ -1802,17 +1802,19 @@ keeps it because the server may still need it."
 
 (-> desktop-conversation-view--send
     (desktop-conversation-view list string &key (:draft (option string))
-                               (:attachment (option list)))
+                               (:attachment (option list)) (:source keyword))
     string)
-(defun desktop-conversation-view--send (view state text &key draft attachment)
+(defun desktop-conversation-view--send
+    (view state text
+     &key draft attachment (source (desktop-conversation-view--source view state)))
   "Submit TEXT on a worker as one new explicit submission and return its identifier.
 
-The composer clears DRAFT on admission only while it is unchanged, and the
-outcome owns ATTACHMENT. Admission releases an attached capture, but its text
-stays in the bounded local history for a failure summary; the attachment flag
-keeps it out of text-only Retry."
-  (let* ((source        (desktop-conversation-view--source view state))
-         (submission-id (make-identifier))
+SOURCE is the submission provenance, by default the one the busy state and the
+steering choice select. The composer clears DRAFT on admission only while it is
+unchanged, and the outcome owns ATTACHMENT. Admission releases an attached
+capture, but its text stays in the bounded local history for a failure summary;
+the attachment flag keeps it out of text-only Retry."
+  (let* ((submission-id (make-identifier))
          (subscription  (desktop-conversation-view-subscription view))
          (images        (when attachment
                           (list (getf attachment :pathname))))
@@ -1849,14 +1851,18 @@ keeps it out of text-only Retry."
 
 Nothing queued or in flight is sent again: a pending submission owns the
 composer, and the new identifier withdraws this Retry until its own turn ends.
-An attachment-bearing or superseded failure keeps only its summary."
+The message is a new turn that queues behind busy work and never steers it,
+whatever the steering choice. An attachment-bearing or superseded failure keeps
+only its summary."
   (let* ((state       (desktop-projection-state
                        (desktop-conversation-view-projection view)))
          (submissions (desktop-conversation-view-submission-history view))
          (failed      (desktop-chat--failed-submission state submissions)))
     (when (and (desktop-chat--failed-retry-p state submissions failed)
                (not (desktop-conversation-view--submission-pending-p view)))
-      (desktop-conversation-view--send view state (getf failed :text)))))
+      (desktop-conversation-view--send
+       view state (getf failed :text)
+       :source (if (desktop-conversation-view--busy-p state) :queue :prompt)))))
 
 (-> desktop-conversation-view-submit (desktop-conversation-view) (option string))
 (defun desktop-conversation-view-submit (view)

@@ -1526,6 +1526,53 @@ windows immediately; a deferred test closes them from its own later callback."
                    "an image-carrying failure is summarized without Retry or raw failure text"))))))))))
   nil)
 
+(-> test-desktop-shell-retry-ignores-steer () null)
+(defun test-desktop-shell-retry-ignores-steer ()
+  "Retry queues a fresh message behind busy work even while steering is on."
+  (let* ((snapshot     (desktop-shell-tests--readiness-snapshot :verified))
+         (subscription (desktop-shell-tests--subscription :snapshot snapshot))
+         (calls        nil))
+    (test-call-with-function-replacements
+     (list
+      (list 'desktop-subscription-submit
+            (lambda (subscription text &key source submission-id &allow-other-keys)
+              (declare (ignore subscription))
+              (push (list :text text :source source :id submission-id) calls)
+              submission-id)))
+     (lambda ()
+       (desktop-shell-tests--with-shell
+        subscription
+        (lambda (shell)
+          (let* ((widget       (desktop-shell-widget shell))
+                 (conversation (desktop-shell-conversation-view shell))
+                 (projection   (desktop-conversation-view-projection conversation))
+                 (buffer       (desktop-conversation-view-composer-buffer conversation)))
+            (labels ((drain ()
+                       (desktop-main-loop-dispatcher-drain
+                        (desktop-conversation-view-dispatcher conversation)))
+
+                     (apply-event (event)
+                       (desktop-projection-apply projection event)
+                       (desktop-conversation-view--render conversation)))
+              (setf (gtk:text-buffer-text buffer) "Summarize the build log")
+              (desktop-conversation-view-submit conversation)
+              (drain)
+              (apply-event (desktop-shell-tests--finished (getf (first calls) :id) :failed 1))
+              (apply-event '(:status :status :working :sequence 2))
+              (setf (gtk:check-button-active-p
+                     (desktop-conversation-view-steer-toggle conversation))
+                    t)
+              (desktop-shell-tests--click
+               (desktop-shell-tests--recovery-button widget :retry-turn))
+              (drain)
+              (desktop-shell-tests--check
+               (and (desktop-conversation-view-steer-p conversation)
+                    (eql 2 (length calls))
+                    (equal "Summarize the build log" (getf (first calls) :text))
+                    (eq :queue (getf (first calls) :source)))
+               "Retry queues behind busy work instead of steering it"))))))))
+  nil)
+
 (defparameter +desktop-shell-tests-submission-history-limit+ 8
   "The view may retain at most this many of its own submissions for failure summaries.")
 

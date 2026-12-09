@@ -120,6 +120,7 @@
     test-desktop-shell-missing-world
     test-desktop-shell-failure-recovery
     test-desktop-shell-failed-turn-retry
+    test-desktop-shell-retry-ignores-steer
     test-desktop-shell-failed-turn-history
     test-desktop-shell-readiness-follows-model
     test-desktop-shell-stalled-turn
