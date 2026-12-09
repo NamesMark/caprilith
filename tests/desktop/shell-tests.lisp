@@ -1752,6 +1752,53 @@ windows immediately; a deferred test closes them from its own later callback."
                "a later stalled turn can be cancelled again"))))))))
   nil)
 
+(-> test-desktop-shell-stalled-turn-remap () null)
+(defun test-desktop-shell-stalled-turn-remap ()
+  "A turn that stalls while the chat is hidden shows its stall once the chat is shown again."
+  (let ((subscription
+          (desktop-shell-tests--subscription
+           :snapshot (desktop-shell-tests--readiness-snapshot :verified)))
+        (now      1000)
+        (watchers nil))
+    (test-call-with-function-replacements
+     (list (list 'desktop-chat--seconds (lambda () now)))
+     (lambda ()
+       (desktop-shell-tests--with-narrow-shell
+        subscription
+        (lambda (window shell conversation operations avatar close)
+          (declare (ignore window operations avatar close))
+          (let ((widget     (desktop-shell-widget shell))
+                (view       (desktop-conversation-view-widget conversation))
+                (projection (desktop-conversation-view-projection conversation)))
+            (test-call-with-function-replacements
+             (list
+              (list 'gtk:timeout-add
+                    (lambda (milliseconds function)
+                      (when (eql milliseconds 1000)
+                        (push function watchers))
+                      0)))
+             (lambda ()
+               (desktop-projection-apply
+                projection '(:status :status :working :sequence 1))
+               (desktop-conversation-view--render conversation)
+               (desktop-shell-show-page shell :activity)
+               (desktop-shell-tests--check
+                (and (not (gtk:widget-mapped-p view))
+                     (eql 1 (length watchers))
+                     (null (funcall (first watchers))))
+                "the progress watcher stops while the chat is hidden")
+               (setf now 1065)
+               (desktop-shell-show-page shell :chat)))
+            (desktop-shell-tests--check
+             (and (gtk:widget-mapped-p view)
+                  (equal '(:cancel :reconnect)
+                         (desktop-shell-tests--recovery-actions widget)))
+             "showing the chat again reveals the stall with Cancel turn and Reconnect")
+            (desktop-shell-tests--check
+             (eql 2 (length watchers))
+             "showing the chat again measures the busy turn every second again")))))))
+  nil)
+
 (-> desktop-shell-tests--bounds (t t) (option list))
 (defun desktop-shell-tests--bounds (widget target)
   "Return WIDGET's allocated left, top, right and bottom edges in TARGET's coordinates."

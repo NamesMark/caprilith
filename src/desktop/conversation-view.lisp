@@ -2197,6 +2197,16 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
                    (desktop-conversation-view-reconnect view))))
         (gtk:box-insert-child-after main recovery attachment-box)
         (setf (desktop-conversation-view-recovery-update view) update))
+      ;; The progress watcher stops while the chat is hidden, and a stalled
+      ;; turn publishes no event that would restart it.
+      (gtk:connect view-widget "map"
+                   (lambda (widget)
+                     (declare (ignore widget))
+                     (when (desktop-conversation-view-progress view)
+                       (desktop-conversation-view--watch-progress view)
+                       (desktop-conversation-view--render-recovery
+                        view (desktop-projection-state
+                              (desktop-conversation-view-projection view))))))
       (gtk:connect channel-list "row-activated"
                    (lambda (list-box row)
                      (declare (ignore list-box))
