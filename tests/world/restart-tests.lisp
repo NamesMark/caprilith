@@ -463,8 +463,16 @@ skips the repository check."
       (attempt (lambda ()
                  (let ((world (world-client-entry configuration)))
                    (when world
-                     ; mallet:suppress no-ignore-errors -- stopping an endpoint that may already be closed is advisory
-                     (ignore-errors (world-terminal-query-record world ':stop))))))
+                     (when (handler-case
+                               (progn (world-terminal-query-record world ':stop) t)
+                             (error () nil))
+                       (let* ((pid   (getf (rest (rest world)) :pid))
+                              (state (world-client--observe-exit pid)))
+                         (unless (eq state ':dead)
+                           (error 'platform-error
+                                  :operation ':stop
+                                  :message   (format nil "The recorded world server PID ~S did not exit during cleanup: ~S."
+                                                     pid state)))))))))
       (dolist (process processes)
         (multiple-value-bind (alive-p known-p)
             (attempt (lambda () (platform-process-object-alive-p *platform* process)))
@@ -638,6 +646,34 @@ skips the repository check."
                                    (find (list ':wait first-launch) events :test #'equal)
                                    (find (list ':release first-launch) events :test #'equal))
                               "a cleanup error cannot abandon the remaining retained launch")))))))))
+  nil)
+
+(-> test-world-server-restart-cleanup-exit () null)
+(defun test-world-server-restart-cleanup-exit ()
+  "Test cleanup observes the recorded world server PID exit after accepting stop."
+  (with-test-configuration (configuration)
+    (let ((pid    4321)
+          (events nil))
+      (test-call-with-function-replacements
+       (list (list 'world-client-entry
+                   (lambda (configuration)
+                     (declare (ignore configuration))
+                     (push ':entry events)
+                     (list* ':world :endpoint (list :pid pid))))
+             (list 'world-terminal-query-record
+                   (lambda (entry operation &optional arguments)
+                     (declare (ignore arguments))
+                     (push (list operation (getf (rest (rest entry)) :pid)) events)
+                     nil))
+             (list 'world-client--observe-exit
+                   (lambda (recorded-pid)
+                     (push (list ':observe recorded-pid) events)
+                     ':dead)))
+       (lambda () (world-restart-tests--stop configuration nil)))
+      (test-assert (equal (reverse events)
+                          (list ':entry (list :stop pid) (list :observe pid)))
+                   (format nil "cleanup confirms the recorded world server PID exits after sending stop: ~S"
+                           (reverse events)))))
   nil)
 
 (-> world-restart-tests--check-resumed-runtime (list) null)
