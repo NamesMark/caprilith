@@ -159,11 +159,14 @@
 
 (-> test-desktop-application-attach-creates-capture-on-worker () null)
 (defun test-desktop-application-attach-creates-capture-on-worker ()
-  "Attachment creates and installs the capture service on its worker before switching."
+  "Attachment creates and installs the capture service on its worker before switching.
+
+A retried attachment keeps the installed service instead of starting another."
   (let ((posted         nil)
         (events         nil)
         (created-thread nil)
         (worker         nil)
+        (installed      nil)
         (view           (%make-desktop-conversation-view))
         (profile        (make-instance 'desktop-profile)))
     (test-call-with-function-replacements
@@ -187,11 +190,15 @@
             (lambda (view)
               (declare (ignore view))
               'subscription))
+      (list 'desktop-subscription-capture-service
+            (lambda (subscription)
+              (declare (ignore subscription))
+              installed))
       (list 'desktop-subscription-install-capture-service
             (lambda (subscription service)
               (declare (ignore subscription))
               (push :install events)
-              service))
+              (setf installed service)))
       (list 'desktop-conversation-view--replace-channel
             (lambda (view channel)
               (declare (ignore view channel))
@@ -206,11 +213,15 @@
              (sb-thread:make-thread
               (lambda () (funcall posted))
               :name "Autolith desktop attach test worker"))
-       (sb-thread:join-thread worker)))
-    (test-assert (eq created-thread worker)
-                 "the capture service is created on the attach worker")
-    (test-assert (equal (reverse events) '(:open :create :install :select))
-                 "the service is installed before the channel switch"))
+       (sb-thread:join-thread worker)
+       (test-assert (eq created-thread worker)
+                    "the capture service is created on the attach worker")
+       (test-assert (equal (reverse events) '(:open :create :install :select))
+                    "the service is installed before the channel switch")
+       (desktop-application--attach view (test-configuration) profile)
+       (funcall posted)
+       (test-assert (equal (reverse events) '(:open :create :install :select :open :select))
+                    "a retried attachment reuses the installed capture service"))))
   nil)
 
 (-> test-desktop-application-async-teardown () null)

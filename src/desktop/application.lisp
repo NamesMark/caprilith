@@ -148,17 +148,21 @@ GTK thread. Without an observer the smoke run closes the window at once.")
     (desktop-conversation-view (option desktop-profile))
     null)
 (defun desktop-application--install-capture-service (view desktop-profile)
-  "Create VIEW's capture service on this worker and install it before attachment."
-  (when desktop-profile
-    (let* ((subscription (desktop-conversation-view-subscription view))
-           (service
-             (handler-case
-                 (desktop-capture-service-create
-                  desktop-profile nil
-                  :portal-function (lambda () (desktop-portal-create)))
-               (error ()
-                 nil))))
-      (desktop-subscription-install-capture-service subscription service)))
+  "Create VIEW's capture service on this worker and install it before attachment.
+
+A retried attachment keeps the service already installed, because each service
+owns a worker thread."
+  (let ((subscription (desktop-conversation-view-subscription view)))
+    (when (and desktop-profile
+               (null (desktop-subscription-capture-service subscription)))
+      (desktop-subscription-install-capture-service
+       subscription
+       (handler-case
+           (desktop-capture-service-create
+            desktop-profile nil
+            :portal-function (lambda () (desktop-portal-create)))
+         (error ()
+           nil)))))
   nil)
 
 (-> desktop-application--attach
