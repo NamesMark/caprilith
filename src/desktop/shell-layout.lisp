@@ -63,6 +63,7 @@ subtraction."
   conversation
   focus-button
   chat-toggle
+  compact-button
   probe
   probe-handler
   root-handler
@@ -214,12 +215,13 @@ subtraction."
 (-> desktop-shell-layout-create
     (&key (:root t) (:header t) (:pages t) (:chat-page t)
           (:activity-page t) (:companion-stage t) (:activity-scroll t)
-          (:conversation t) (:focus-button t) (:chat-toggle t))
+          (:conversation t) (:focus-button t) (:chat-toggle t)
+          (:compact-button t))
     desktop-shell-layout)
 (defun desktop-shell-layout-create (&key root header pages chat-page
                                          activity-page companion-stage
                                          activity-scroll conversation
-                                         focus-button chat-toggle)
+                                         focus-button chat-toggle compact-button)
   "Create the layout owner over the shell's direct widgets and install its probe."
   (let* ((probe  (gtk:make-drawing-area))
          (layout (%make-desktop-shell-layout
@@ -233,6 +235,7 @@ subtraction."
                   :conversation    conversation
                   :focus-button    focus-button
                   :chat-toggle     chat-toggle
+                  :compact-button  compact-button
                   :probe           probe)))
     (setf (gtk:widget-name probe) "desktop-width-probe"
           (gtk:drawing-area-content-height probe) 1
@@ -270,19 +273,13 @@ subtraction."
                           (not (desktop-shell-layout-focused-p layout)))
                        (error (condition)
                          (desktop-shell-layout--report-error condition))))))
-    (when header
-      (let ((button (gtk:make-button :label "Compact")))
-        (setf (gtk:widget-name button) "desktop-compact-window"
-              (gtk:widget-tooltip-text button)
-              "Leave fullscreen or maximized mode and restore a compact window"
-              (gtk:widget-valign button) gtk:+align-center+)
-        (gtk:connect button "clicked"
-                     (lambda (clicked)
-                       (declare (ignore clicked))
-                       (handler-case
-                           (desktop-shell-layout-compact-window layout)
-                         (error (condition)
-                           (desktop-shell-layout--report-error condition)))))
-        (gtk:box-append header button)))
+    (when compact-button
+      (gtk:connect compact-button "clicked"
+                   (lambda (clicked)
+                     (declare (ignore clicked))
+                     (handler-case
+                         (desktop-shell-layout-compact-window layout)
+                       (error (condition)
+                         (desktop-shell-layout--report-error condition))))))
     (desktop-shell-layout-apply layout (if root (gtk:widget-width root) 0))
     layout))

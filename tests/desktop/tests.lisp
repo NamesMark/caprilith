@@ -107,6 +107,7 @@
     test-desktop-conversation-avatar-adoption
     test-desktop-conversation-view-widgets
     test-desktop-widget-lookup
+    test-desktop-shell-direct-ownership
     test-desktop-shell-chat-first
     test-desktop-shell-narrow-window
     test-desktop-shell-narrow-disconnected

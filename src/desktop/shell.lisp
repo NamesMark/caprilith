@@ -35,6 +35,10 @@
   companion-stage
   activity-scroll
   page-switch-button
+  chat-toggle
+  focus-button
+  compact-button
+  capabilities-button
   layout
   (page :chat))
 
@@ -57,18 +61,13 @@
             "Return to the conversation"))
   nil)
 
-(defparameter +desktop-shell-models-page+ 1
-  "The position of the Models page among the Activity tabs.")
-
 (-> desktop-shell--show-model-settings (desktop-shell) null)
 (defun desktop-shell--show-model-settings (shell)
   "Show the Activity page with its Models tab selected."
   (desktop-shell--show-page shell :activity)
-  (let ((tabs (desktop-widget-find-by-name (desktop-shell-activity-page shell)
-                                           "desktop-operations-tabs")))
-    (when tabs
-      (setf (gtk:notebook-current-page (desktop-widget-as tabs "Notebook"))
-            +desktop-shell-models-page+)))
+  (let ((operations (desktop-shell-operations-view shell)))
+    (when operations
+      (desktop-operations-view-show-page operations :models)))
   nil)
 
 (-> desktop-shell-show-page (desktop-shell keyword) null)
@@ -81,188 +80,6 @@
      (desktop-shell--show-page shell :activity)))
   nil)
 
-(-> desktop-shell--polish-controls (t) null)
-(defun desktop-shell--polish-controls (widget)
-  "Apply consistent spacing and compact, usable action targets to WIDGET."
-  (let ((header
-          (desktop-widget-find-by-name widget "desktop-shell-header"))
-        (title
-          (desktop-widget-find-by-name widget "desktop-shell-title"))
-        (conversation
-          (desktop-widget-find-by-name widget "desktop-conversation-view")))
-    (when header
-      (setf (gtk:widget-margin-top header) 6
-            (gtk:widget-margin-bottom header) 8))
-    (when title
-      (setf (gtk:widget-visible-p title) nil))
-    (when conversation
-      (setf (gtk:widget-margin-bottom conversation) 12))
-    (dolist
-        (name
-         '("desktop-page-switch" "desktop-chat-toggle"
-           "desktop-channels-toggle" "desktop-new-chat"
-           "desktop-capture-screen" "desktop-send"))
-      (let ((button (desktop-widget-find-by-name widget name)))
-        (when button
-          (setf (gtk:widget-valign button) gtk:+align-center+
-                (gtk:widget-vexpand-p button) nil))))
-    (let ((toggle (desktop-widget-find-by-name widget "desktop-chat-toggle")))
-      (when toggle
-        (setf (gtk:widget-hexpand-p toggle) t
-              (gtk:widget-halign toggle) gtk:+align-end+))))
-  nil)
-
-(-> desktop-shell--configure-companion (t) null)
-(defun desktop-shell--configure-companion (widget)
-  "Apply the translucent companion layout and its collapsible chat controls."
-  (let ((composer
-          (desktop-widget-as
-           (desktop-widget-find-by-name widget "desktop-composer")
-           "TextView")))
-    (when composer
-      (setf (gtk:text-view-wrap-mode composer) gtk:+wrap-mode-word-char+)))
-  (let* ((header
-           (desktop-widget-as
-            (desktop-widget-find-by-name widget "desktop-shell-header")
-            "Box"))
-         (conversation
-           (desktop-widget-find-by-name widget "desktop-conversation-view"))
-         (stage
-           (desktop-widget-find-by-name widget "desktop-companion-stage"))
-         (area
-           (and stage
-                (desktop-widget-as (gtk:widget-first-child stage)
-                                   "DrawingArea"))))
-    (when area
-      (setf (gtk:widget-size-request area)
-            (list +desktop-avatar-size+ +desktop-avatar-size+)
-            (gtk:drawing-area-content-width area) +desktop-avatar-size+
-            (gtk:drawing-area-content-height area) +desktop-avatar-size+))
-    (when (and header conversation
-               (not (desktop-widget-find-by-name widget "desktop-chat-toggle")))
-      (let ((toggle (gtk:make-button :label "Hide chat")))
-        (setf (gtk:widget-name toggle) "desktop-chat-toggle"
-              (gtk:widget-tooltip-text toggle)
-              "Fold the conversation away and keep the companion visible")
-        (gtk:box-append header toggle))))
-  nil)
-
-(-> desktop-shell--install-composer-help (desktop-shell) null)
-(defun desktop-shell--install-composer-help (shell)
-  "Add discoverable composer keys and a capture-phase Ctrl+L focus shortcut once."
-  (let* ((view   (desktop-shell-conversation-view shell))
-         (widget (and view (desktop-conversation-view-widget view))))
-    (when (and widget
-               (not (desktop-widget-find-by-name widget "desktop-composer-help")))
-      (let ((hint
-              (gtk:make-label
-               :str "Enter sends · Shift+Enter newline · Ctrl+L message"))
-            (controller (gtk:make-event-controller-key)))
-        (setf (gtk:widget-name hint) "desktop-composer-help"
-              (gtk:label-wrap-p hint) t
-              (gtk:label-xalign hint) 0.0
-              (gtk:widget-hexpand-p hint) t
-              (gtk:event-controller-propagation-phase controller)
-              gtk:+propagation-phase-capture+
-              (gtk:widget-tooltip-text
-               (desktop-conversation-composer-text
-                (desktop-conversation-view-composer view)))
-              "Enter sends your message. Shift+Enter inserts a newline. Ctrl+L focuses this field.")
-        (gtk:widget-add-css-class hint "dim-label")
-        (gtk:box-append widget hint)
-        (gtk:connect controller "key-pressed"
-                     (lambda (controller key-value key-code modifiers)
-                       (declare (ignore controller key-code))
-                       (handler-case
-                           (when (desktop-chat-focus-shortcut-p
-                                  key-value modifiers)
-                             (desktop-conversation-view-focus-composer view)
-                             t)
-                         (error () nil))))
-        (gtk:widget-add-controller widget controller))))
-  nil)
-
-(-> desktop-shell--improve-chat (desktop-shell) null)
-(defun desktop-shell--improve-chat (shell)
-  "Constrain chat horizontally and install the Focus chat control once."
-  (let* ((widget (desktop-shell-widget shell))
-         (view   (desktop-shell-conversation-view shell))
-         (header
-           (desktop-widget-as
-            (desktop-widget-find-by-name widget "desktop-shell-header")
-            "Box")))
-    (when view
-      (dolist
-          (scroll
-           (list (desktop-chat-history-scroll
-                  (desktop-conversation-view-history view))
-                 (desktop-conversation-composer-scroll
-                  (desktop-conversation-view-composer view))))
-        (setf (gtk:scrolled-window-policy scroll)
-              (list gtk:+policy-type-never+
-                    gtk:+policy-type-automatic+)))
-      (when (and header
-                 (not (desktop-widget-find-by-name
-                       widget "desktop-focus-chat")))
-        (let ((focus (gtk:make-button :label "Focus chat")))
-          (setf (gtk:widget-name focus) "desktop-focus-chat"
-                (gtk:widget-tooltip-text focus)
-                "Use the avatar area for the conversation"
-                (gtk:widget-valign focus) gtk:+align-center+)
-          (gtk:box-append header focus))))
-    nil
-    (desktop-shell--install-composer-help shell)))
-
-(-> desktop-shell--install-capabilities (desktop-shell) null)
-(defun desktop-shell--install-capabilities (shell)
-  "Register SHELL and attach the complete operation browser to its header."
-  (let* ((widget (desktop-shell-widget shell))
-         (view   (desktop-shell-conversation-view shell))
-         (header
-           (desktop-widget-as
-            (desktop-widget-find-by-name widget "desktop-shell-header")
-            "Box"))
-         (key
-           (cffi:pointer-address (gobject:object-pointer widget))))
-    (let ((registered-p
-            (nth-value 1 (gethash key *desktop-shell-registry*))))
-      (setf (gethash key *desktop-shell-registry*) shell)
-      (unless registered-p
-        (gtk:connect widget "unrealize"
-                     (lambda (widget)
-                       (declare (ignore widget))
-                       (remhash key *desktop-shell-registry*)))))
-    (when (and view header
-               (not
-                (desktop-widget-find-by-name widget
-                                             "desktop-capabilities-button")))
-      (let ((button (gtk:make-button :label "Capabilities")) (palette nil))
-        (setf (gtk:widget-name button) "desktop-capabilities-button"
-              (gtk:widget-tooltip-text button)
-              "Browse every registered command and tool, or open the full console.")
-        (gtk:box-prepend header button)
-        (gtk:connect button "clicked"
-                     (lambda (button)
-                       (handler-case
-                           (if palette
-                               (gtk:window-present palette)
-                               (progn
-                                 (setf palette
-                                       (desktop-capabilities-window-create
-                                        view
-                                        (desktop-widget-as
-                                         (gtk:widget-root widget) "Window")))
-                                 (gtk:connect palette "close-request"
-                                              (lambda (window)
-                                                (declare (ignore window))
-                                                (setf palette nil)
-                                                nil))))
-                         (error (condition)
-                           (setf (gtk:widget-tooltip-text button)
-                                 (princ-to-string condition))))))))
-    nil
-    (desktop-shell--improve-chat shell)))
-
 (-> desktop-shell-create (&key (:avatar t) (:conversation-view t) (:operations-view t))
     desktop-shell)
 (defun desktop-shell-create (&key avatar conversation-view operations-view)
@@ -273,6 +90,11 @@
                                         :spacing     8))
          (title           (gtk:make-label :str "Caprilith"))
          (page-button     (gtk:make-button :label "Activity"))
+         (capabilities-button
+           (and conversation-view (gtk:make-button :label "Capabilities")))
+         (chat-toggle      (and conversation-view (gtk:make-button :label "Hide chat")))
+         (focus-button     (and conversation-view (gtk:make-button :label "Focus chat")))
+         (compact-button   (gtk:make-button :label "Compact"))
          (pages           (gtk:make-box :orientation gtk:+orientation-vertical+
                                         :spacing     0))
          (chat-page       (gtk:make-box :orientation gtk:+orientation-vertical+
@@ -283,17 +105,21 @@
                                         :spacing     0))
          (activity-scroll (gtk:make-scrolled-window))
          (shell           (%make-desktop-shell
-                           :avatar             avatar
-                           :conversation-view  conversation-view
-                           :operations-view    operations-view
-                           :widget             widget
-                           :header             header
-                           :pages              pages
-                           :chat-page          chat-page
-                           :activity-page      activity-page
-                           :companion-stage    companion
-                           :activity-scroll    activity-scroll
-                           :page-switch-button page-button)))
+                           :avatar              avatar
+                           :conversation-view   conversation-view
+                           :operations-view     operations-view
+                           :widget              widget
+                           :header              header
+                           :pages               pages
+                           :chat-page           chat-page
+                           :activity-page       activity-page
+                           :companion-stage     companion
+                           :activity-scroll     activity-scroll
+                           :page-switch-button  page-button
+                           :chat-toggle         chat-toggle
+                           :focus-button        focus-button
+                           :compact-button      compact-button
+                           :capabilities-button capabilities-button)))
     (setf (gtk:widget-name widget) "desktop-shell"
           (gtk:widget-name header) "desktop-shell-header"
           (gtk:widget-name title) "desktop-shell-title"
@@ -305,10 +131,15 @@
           (gtk:widget-name activity-scroll) "desktop-activity-scroll"
           (gtk:widget-margin-start header) 10
           (gtk:widget-margin-end header) 10
+          (gtk:widget-margin-top header) 6
+          (gtk:widget-margin-bottom header) 8
           (gtk:widget-margin-top activity-scroll) 2
           (gtk:widget-margin-bottom activity-scroll) 2
+          (gtk:widget-visible-p title) nil
           (gtk:widget-hexpand-p title) t
           (gtk:widget-halign title) gtk:+align-start+
+          (gtk:widget-valign page-button) gtk:+align-center+
+          (gtk:widget-vexpand-p page-button) nil
           (gtk:widget-halign page-button) gtk:+align-end+
           (gtk:widget-vexpand-p pages) t
           (gtk:widget-hexpand-p pages) t
@@ -317,19 +148,63 @@
           (gtk:widget-vexpand-p activity-page) t
           (gtk:widget-hexpand-p activity-page) t
           (gtk:widget-vexpand-p activity-scroll) t
-          (gtk:widget-hexpand-p activity-scroll) t)
+          (gtk:widget-hexpand-p activity-scroll) t
+          (gtk:widget-name compact-button) "desktop-compact-window"
+          (gtk:widget-tooltip-text compact-button)
+          "Leave fullscreen or maximized mode and restore a compact window"
+          (gtk:widget-valign compact-button) gtk:+align-center+)
+    (when capabilities-button
+      (setf (gtk:widget-name capabilities-button) "desktop-capabilities-button"
+            (gtk:widget-tooltip-text capabilities-button)
+            "Browse every registered command and tool, or open the full console."))
+    (when chat-toggle
+      (setf (gtk:widget-name chat-toggle) "desktop-chat-toggle"
+            (gtk:widget-tooltip-text chat-toggle)
+            "Fold the conversation away and keep the companion visible"
+            (gtk:widget-valign chat-toggle) gtk:+align-center+
+            (gtk:widget-vexpand-p chat-toggle) nil
+            (gtk:widget-hexpand-p chat-toggle) t
+            (gtk:widget-halign chat-toggle) gtk:+align-end+))
+    (when focus-button
+      (setf (gtk:widget-name focus-button) "desktop-focus-chat"
+            (gtk:widget-tooltip-text focus-button)
+            "Use the avatar area for the conversation"
+            (gtk:widget-valign focus-button) gtk:+align-center+))
     (gtk:widget-add-css-class widget "background")
     (when avatar
-      (let ((avatar-widget (desktop-avatar-widget avatar)))
+      (let* ((avatar-widget (desktop-avatar-widget avatar))
+             (area (desktop-widget-as avatar-widget "DrawingArea")))
         (setf (gtk:widget-halign avatar-widget) gtk:+align-center+
               (gtk:widget-hexpand-p avatar-widget) t)
+        (when area
+          (setf (gtk:widget-size-request area)
+                (list +desktop-avatar-size+ +desktop-avatar-size+)
+                (gtk:drawing-area-content-width area) +desktop-avatar-size+
+                (gtk:drawing-area-content-height area) +desktop-avatar-size+))
         (gtk:box-append companion avatar-widget)))
     (gtk:box-append chat-page companion)
     (when conversation-view
-      (let ((conversation-widget
-              (desktop-conversation-view-widget conversation-view)))
+      (let* ((conversation-widget
+               (desktop-conversation-view-widget conversation-view))
+             (composer (desktop-conversation-view-composer conversation-view))
+             (history (desktop-conversation-view-history conversation-view)))
         (setf (gtk:widget-vexpand-p conversation-widget) t
-              (gtk:widget-hexpand-p conversation-widget) t)
+              (gtk:widget-hexpand-p conversation-widget) t
+              (gtk:widget-margin-bottom conversation-widget) 12
+              (gtk:text-view-wrap-mode (desktop-conversation-composer-text composer))
+              gtk:+wrap-mode-word-char+)
+        (dolist (button
+                 (list (desktop-conversation-view-channels-toggle conversation-view)
+                       (desktop-conversation-view-new-chat-button conversation-view)
+                       (desktop-conversation-composer-capture-button composer)
+                       (desktop-conversation-composer-send-button composer)))
+          (setf (gtk:widget-valign button) gtk:+align-center+
+                (gtk:widget-vexpand-p button) nil))
+        (dolist (scroll
+                 (list (desktop-chat-history-scroll history)
+                       (desktop-conversation-composer-scroll composer)))
+          (setf (gtk:scrolled-window-policy scroll)
+                (list gtk:+policy-type-never+ gtk:+policy-type-automatic+)))
         (gtk:box-append chat-page conversation-widget)))
     (when operations-view
       (let ((operations-widget
@@ -338,12 +213,43 @@
               (gtk:widget-hexpand-p operations-widget) t)
         (setf (gtk:scrolled-window-child activity-scroll) operations-widget)
         (gtk:box-append activity-page activity-scroll)))
+    (when capabilities-button (gtk:box-append header capabilities-button))
     (gtk:box-append header title)
     (gtk:box-append header page-button)
+    (when chat-toggle (gtk:box-append header chat-toggle))
+    (when focus-button (gtk:box-append header focus-button))
+    (gtk:box-append header compact-button)
     (gtk:box-append pages chat-page)
     (gtk:box-append pages activity-page)
     (gtk:box-append widget header)
     (gtk:box-append widget pages)
+    (let ((key (cffi:pointer-address (gobject:object-pointer widget))))
+      (setf (gethash key *desktop-shell-registry*) shell)
+      (gtk:connect widget "unrealize"
+                   (lambda (widget)
+                     (declare (ignore widget))
+                     (remhash key *desktop-shell-registry*))))
+    (when capabilities-button
+      (let ((palette nil))
+        (gtk:connect capabilities-button "clicked"
+                     (lambda (button)
+                       (handler-case
+                           (if palette
+                               (gtk:window-present palette)
+                               (progn
+                                 (setf palette
+                                       (desktop-capabilities-window-create
+                                        conversation-view
+                                        (desktop-widget-as
+                                         (gtk:widget-root widget) "Window")))
+                                 (gtk:connect palette "close-request"
+                                              (lambda (window)
+                                                (declare (ignore window))
+                                                (setf palette nil)
+                                                nil))))
+                         (error (condition)
+                           (setf (gtk:widget-tooltip-text button)
+                                 (princ-to-string condition))))))))
     (gtk:connect page-button "clicked"
                  (lambda (button)
                    (declare (ignore button))
@@ -356,11 +262,8 @@
     (when conversation-view
       (setf (desktop-conversation-view-settings-function conversation-view)
             (lambda () (desktop-shell--show-model-settings shell))))
-    (desktop-shell--configure-companion widget)
     (when operations-view
       (desktop-operations-view--organize operations-view))
-    (desktop-shell--install-capabilities shell)
-    (desktop-shell--polish-controls widget)
     (setf (desktop-shell-layout shell)
           (desktop-shell-layout-create
            :root            widget
@@ -373,8 +276,7 @@
            :conversation    (and conversation-view
                                  (desktop-conversation-view-widget
                                   conversation-view))
-           :focus-button    (desktop-widget-find-by-name
-                             widget "desktop-focus-chat")
-           :chat-toggle     (desktop-widget-find-by-name
-                             widget "desktop-chat-toggle")))
+           :focus-button    focus-button
+           :chat-toggle     chat-toggle
+           :compact-button  compact-button))
     shell))

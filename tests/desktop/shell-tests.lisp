@@ -637,20 +637,34 @@ windows immediately; a deferred test closes them from its own later callback."
 
 (-> test-desktop-shell-integrated-controls () null)
 (defun test-desktop-shell-integrated-controls ()
-  "The shell installs one organized control set even after repeated installation."
+  "The shell constructs one organized control set and exposes its direct slots."
   (let ((subscription (desktop-shell-tests--subscription)))
     (desktop-shell-tests--with-shell
      subscription
      (lambda (shell)
-       (let ((widget (desktop-shell-widget shell)))
-         (desktop-shell--install-capabilities shell)
-         (desktop-shell--install-capabilities shell)
+       (let* ((widget (desktop-shell-widget shell))
+              (slots
+                (list (cons "desktop-capabilities-button"
+                            (desktop-shell-capabilities-button shell))
+                      (cons "desktop-chat-toggle"
+                            (desktop-shell-chat-toggle shell))
+                      (cons "desktop-focus-chat"
+                            (desktop-shell-focus-button shell))
+                      (cons "desktop-compact-window"
+                            (desktop-shell-compact-button shell)))))
          (dolist (name '("desktop-capabilities-button" "desktop-latest-button"
-                         "desktop-focus-chat" "desktop-composer-help"))
+                         "desktop-focus-chat" "desktop-composer-help"
+                         "desktop-chat-toggle" "desktop-compact-window"))
            (desktop-shell-tests--check
             (eql 1 (desktop-shell-tests--count-by-name widget name))
-            (format nil "the shell keeps one ~A control after repeated installation"
-                    name)))
+            (format nil "the shell constructs one ~A control" name)))
+         (dolist (slot slots)
+           (let ((named (desktop-widget-find-by-name widget (car slot))))
+             (desktop-shell-tests--check
+              (and (cdr slot) named
+                   (desktop-shell-tests--same-widget-p (cdr slot) named))
+              (format nil "the direct ~A slot owns the one constructed widget"
+                      (car slot)))))
          (desktop-shell-tests--check
           (eq shell
               (gethash (desktop-shell-tests--pointer-key widget)
@@ -1218,13 +1232,12 @@ windows immediately; a deferred test closes them from its own later callback."
                                         gdk:+modifier-type-control-mask+
                                         gdk:+modifier-type-alt-mask+)))
                "Ctrl+Alt+L is not consumed"))))
-         (desktop-shell--install-composer-help shell)
          (desktop-shell-tests--check
           (eql 1 (desktop-shell-tests--count-by-name widget "desktop-composer-help"))
-          "repeated installation keeps one composer help")
+          "construction keeps one composer help")
          (desktop-shell-tests--check
           (eql 1 (length (desktop-shell-tests--controllers view-widget)))
-          "repeated installation keeps one shortcut controller")))))
+          "construction keeps one shortcut controller")))))
   nil)
 
 (-> test-desktop-shell-registry-teardown () null)
@@ -1256,36 +1269,7 @@ windows immediately; a deferred test closes them from its own later callback."
          (desktop-shell-tests--check
           (null (gethash (desktop-shell-tests--pointer-key bare-widget)
                          *desktop-shell-registry*))
-          "unrealize removes a shell without a view or capabilities button"))
-       (let* ((synthetic-widget (gtk:make-box
-                                 :orientation gtk:+orientation-vertical+
-                                 :spacing     0))
-              (header           (gtk:make-box
-                                 :orientation gtk:+orientation-horizontal+
-                                 :spacing     8))
-              (view             (desktop-conversation-view-create subscription))
-              (existing         (gtk:make-button :label "Capabilities")))
-         (setf (gtk:widget-name synthetic-widget) "desktop-shell"
-               (gtk:widget-name header) "desktop-shell-header"
-               (gtk:widget-name existing) "desktop-capabilities-button")
-         (gtk:box-append header existing)
-         (gtk:box-append synthetic-widget header)
-         (gtk:box-append synthetic-widget
-                         (desktop-conversation-view-widget view))
-         (let ((synthetic (%make-desktop-shell
-                           :widget            synthetic-widget
-                           :conversation-view view)))
-           (desktop-shell--install-capabilities synthetic)
-           (desktop-shell-tests--check
-            (eq synthetic
-                (gethash (desktop-shell-tests--pointer-key synthetic-widget)
-                         *desktop-shell-registry*))
-            "a pre-existing capabilities button still registers the shell")
-           (desktop-shell-tests--emit-signal synthetic-widget "unrealize")
-           (desktop-shell-tests--check
-            (null (gethash (desktop-shell-tests--pointer-key synthetic-widget)
-                           *desktop-shell-registry*))
-            "a pre-existing capabilities button does not strand the registry entry"))))))
+          "unrealize removes a shell without a view or capabilities button")))))
   nil)
 
 (defparameter +desktop-shell-tests-recovery-actions+
@@ -2504,3 +2488,304 @@ the allocated bounds rather than the narrower content width."
                  (focused-then))))))))
      :deferred-p t))
   nil)
+
+(-> desktop-shell-tests--sole-named-widget (t string) t)
+(defun desktop-shell-tests--sole-named-widget (widget name)
+  "Return WIDGET's unique descendant named NAME, or NIL when absent or duplicated."
+  (let ((matches (desktop-shell-tests--named-widgets widget name)))
+    (when (eql 1 (length matches))
+      (first matches))))
+
+(-> test-desktop-shell-direct-ownership () null)
+(defun test-desktop-shell-direct-ownership ()
+  "The shell composes controls directly and needs no named lookup after construction."
+  (let ((subscription (desktop-shell-tests--subscription))
+        (lookup-error nil)
+        (capabilities-created 0)
+        (capabilities-presented 0)
+        (palettes nil)
+        (focus-calls 0))
+    (desktop-shell-tests--with-shell-window
+     subscription
+     (lambda (window shell conversation operations avatar close)
+       (declare (ignore window avatar close))
+       (let ((root (desktop-shell-widget shell)))
+         (test-call-with-function-replacements
+          (list
+           (list 'desktop-widget-find-by-name
+                 (lambda (widget name)
+                   (declare (ignore widget))
+                   (error "Intentional desktop-widget-find-by-name use while the shell composes controls: ~A"
+                          name)))
+           (list 'desktop-capabilities-window-create
+                 (lambda (view parent)
+                   (declare (ignore view parent))
+                   (incf capabilities-created)
+                   (let ((palette (gtk:make-window)))
+                     (push palette palettes)
+                     palette)))
+           (list 'gtk:window-present
+                 (lambda (widget)
+                   (declare (ignore widget))
+                   (incf capabilities-presented)
+                   t))
+           (list 'desktop-conversation-view-focus-composer
+                 (lambda (view)
+                   (declare (ignore view))
+                   (incf focus-calls))))
+          (lambda ()
+            ;; The current shell still looks this notebook up by name, so this
+            ;; must be the first shell-owned behavior under the replacement.
+            (handler-case
+                (desktop-shell--show-model-settings shell)
+              (error (condition)
+                (setf lookup-error condition)))
+            (unless lookup-error
+              (let* ((operations-widget (desktop-operations-view-widget operations))
+                     (notebook (desktop-operations-view-tabs operations))
+                     (named (desktop-shell-tests--sole-named-widget
+                             operations-widget "desktop-operations-tabs")))
+                (desktop-shell-tests--check
+                 (and notebook named
+                      (desktop-shell-tests--same-widget-p notebook named))
+                 "the operations view owns its notebook in a direct tabs slot")
+                (desktop-shell-tests--check
+                 (and (eq :activity (desktop-shell-page shell))
+                      (gtk:widget-visible-p (desktop-shell-activity-page shell)))
+                 "Model settings opens Activity through the shell")
+                (desktop-shell-tests--check
+                 (eql 1 (gtk:notebook-current-page notebook))
+                 "Model settings selects the Models page on the direct notebook")
+                (desktop-shell-tests--check
+                 (null (desktop-operations-view-show-page operations :jobs))
+                 "show-page returns NIL")
+                (desktop-shell-tests--check
+                 (eql 0 (gtk:notebook-current-page notebook))
+                 "show-page selects Jobs at index 0")
+                (desktop-operations-view-show-page operations :models)
+                (desktop-shell-tests--check
+                 (eql 1 (gtk:notebook-current-page notebook))
+                 "show-page selects Models at index 1")
+                (desktop-operations-view-show-page operations :access)
+                (desktop-shell-tests--check
+                 (eql 2 (gtk:notebook-current-page notebook))
+                 "show-page selects Access at index 2")
+                (desktop-operations-view-show-page operations :desktop)
+                (desktop-shell-tests--check
+                 (eql 3 (gtk:notebook-current-page notebook))
+                 "show-page selects Desktop at index 3")
+                (desktop-shell-tests--check
+                 (equal '("Jobs" "Models" "Access" "Desktop")
+                        (loop for index below (gtk:notebook-n-pages notebook)
+                              for page = (gtk:notebook-get-nth-page notebook index)
+                              collect
+                              (gtk:label-label
+                               (desktop-widget-as
+                                (gtk:notebook-get-tab-label notebook page)
+                                "Label"))))
+                 "the direct notebook keeps the established page labels and order"))
+              (let ((layout (desktop-shell-layout shell)))
+                (desktop-shell-layout-apply layout 1180)
+                (desktop-shell-tests--check
+                 (= 1180 (desktop-shell-layout-width layout))
+                 "the layout owner applies the 1,180 pixel width")
+                (desktop-shell-tests--check
+                 (and (= 12 (gtk:widget-margin-start (desktop-shell-header shell)))
+                      (= 12 (gtk:widget-margin-end (desktop-shell-header shell))))
+                 "the 1,180 pixel layout keeps its header gutters")
+                (desktop-shell-layout-apply layout 760)
+                (desktop-shell-tests--check
+                 (= 760 (desktop-shell-layout-width layout))
+                 "the layout owner applies the 760 pixel width")
+                (desktop-shell-tests--check
+                 (and (= 12 (gtk:widget-margin-start (desktop-shell-header shell)))
+                      (= 12 (gtk:widget-margin-end (desktop-shell-header shell))))
+                 "the 760 pixel layout keeps its header gutters"))
+              (let* ((chat-toggle (desktop-shell-chat-toggle shell))
+                     (focus-button (desktop-shell-focus-button shell))
+                     (compact-button (desktop-shell-compact-button shell))
+                     (capabilities-button (desktop-shell-capabilities-button shell))
+                     (slots (list (cons "desktop-chat-toggle" chat-toggle)
+                                  (cons "desktop-focus-chat" focus-button)
+                                  (cons "desktop-compact-window" compact-button)
+                                  (cons "desktop-capabilities-button"
+                                        capabilities-button)))
+                     (conversation-widget
+                       (desktop-conversation-view-widget conversation))
+                     (composer (desktop-conversation-view-composer conversation))
+                     (history (desktop-conversation-view-history conversation))
+                     (latest (desktop-chat-history-latest-button history))
+                     (spinner (desktop-chat-history-spinner history))
+                     (adjustment (desktop-chat-history-adjustment history))
+                     (controller (desktop-conversation-composer-focus-controller
+                                  composer)))
+                (dolist (slot slots)
+                  (let ((named (desktop-shell-tests--sole-named-widget
+                                root (car slot))))
+                    (desktop-shell-tests--check
+                     (and (cdr slot) named
+                          (desktop-shell-tests--same-widget-p (cdr slot) named))
+                     (format nil "the direct ~A slot owns the one named widget"
+                             (car slot)))
+                    (desktop-shell-tests--check
+                     (eql 1 (desktop-shell-tests--count-by-name root (car slot)))
+                     (format nil "the shell composes exactly one ~A"
+                             (car slot)))))
+                (desktop-shell-tests--check
+                 (and (equal "Compact"
+                             (desktop-shell-tests--button-label compact-button))
+                      (equal "Leave fullscreen or maximized mode and restore a compact window"
+                             (gtk:widget-tooltip-text compact-button)))
+                 "the direct Compact control keeps its label and tooltip")
+                (desktop-shell-tests--check
+                 (and (equal "Capabilities"
+                             (desktop-shell-tests--button-label
+                              capabilities-button))
+                      (equal "Browse every registered command and tool, or open the full console."
+                             (gtk:widget-tooltip-text capabilities-button)))
+                 "the direct Capabilities control keeps its label and tooltip")
+                (desktop-shell-tests--check
+                 (and (equal "Hide chat"
+                             (desktop-shell-tests--button-label chat-toggle))
+                      (equal "Fold the conversation away and keep the companion visible"
+                             (gtk:widget-tooltip-text chat-toggle)))
+                 "the direct Hide chat control keeps its label and tooltip")
+                (desktop-shell-tests--check
+                 (and (equal "Focus chat"
+                             (desktop-shell-tests--button-label focus-button))
+                      (equal "Use the avatar area for the conversation"
+                             (gtk:widget-tooltip-text focus-button)))
+                 "the direct Focus control keeps its label and tooltip")
+
+                (desktop-shell-show-page shell :chat)
+                (desktop-shell-tests--check
+                 (and (eq :chat (desktop-shell-page shell))
+                      (equal "Activity"
+                             (desktop-shell-tests--button-label
+                              (desktop-shell-page-switch-button shell)))
+                      (equal "Show jobs, settings, and diagnostics"
+                             (gtk:widget-tooltip-text
+                              (desktop-shell-page-switch-button shell))))
+                 "the public page switch keeps its chat label and tooltip")
+                (desktop-shell-show-page shell :activity)
+                (desktop-shell-tests--check
+                 (and (eq :activity (desktop-shell-page shell))
+                      (equal "Back"
+                             (desktop-shell-tests--button-label
+                              (desktop-shell-page-switch-button shell)))
+                      (equal "Return to the conversation"
+                             (gtk:widget-tooltip-text
+                              (desktop-shell-page-switch-button shell))))
+                 "the public page switch keeps its activity label and tooltip")
+                (desktop-shell-show-page shell :chat)
+
+                (desktop-shell-tests--click chat-toggle)
+                (desktop-shell-tests--check
+                 (not (gtk:widget-visible-p conversation-widget))
+                 "the direct Hide chat control folds the conversation")
+                (desktop-shell-tests--check
+                 (equal "Show chat"
+                        (desktop-shell-tests--button-label chat-toggle))
+                 "the direct Hide chat control synchronizes its label")
+                (desktop-shell-tests--click chat-toggle)
+                (desktop-shell-tests--check
+                 (gtk:widget-visible-p conversation-widget)
+                 "the direct Show chat control restores the conversation")
+
+                (desktop-shell-tests--click focus-button)
+                (desktop-shell-tests--check
+                 (not (gtk:widget-visible-p (desktop-shell-companion-stage shell)))
+                 "the direct Focus control hides the companion")
+                (desktop-shell-tests--check
+                 (and (desktop-shell-tests--has-css-class
+                       conversation-widget "chat-focused")
+                      (equal "Show avatar"
+                             (desktop-shell-tests--button-label focus-button)))
+                 "the direct Focus control marks the reading surface and offers Show avatar")
+                (desktop-shell-tests--click focus-button)
+                (desktop-shell-tests--check
+                 (and (gtk:widget-visible-p (desktop-shell-companion-stage shell))
+                      (not (desktop-shell-tests--has-css-class
+                            conversation-widget "chat-focused"))
+                      (equal "Focus chat"
+                             (desktop-shell-tests--button-label focus-button)))
+                 "the direct Show avatar control restores the companion")
+
+                (setf (gtk:adjustment-page-size adjustment) 100.0d0
+                      (gtk:adjustment-upper adjustment) 400.0d0)
+                (desktop-chat-history-attach history)
+                (desktop-chat-history-scroll-to-end history :force t)
+                (setf (gtk:adjustment-value adjustment) 0.0d0)
+                (desktop-shell-tests--check
+                 (not (desktop-chat-history-following-p history))
+                 "a paused history stops following")
+                (desktop-shell-tests--click latest)
+                (desktop-shell-tests--check
+                 (and (desktop-chat-history-following-p history)
+                      (not (desktop-chat-history-unread-p history))
+                      (desktop-shell-tests--at-end-p conversation))
+                 "the component Latest control returns the history to its end")
+                (desktop-shell-tests--check
+                 (equal "Latest" (desktop-shell-tests--button-label latest))
+                 "Latest restores its following label")
+
+                (desktop-chat-history-set-activity history :working)
+                (desktop-shell-tests--check
+                 (gtk:widget-visible-p spinner)
+                 "working feedback shows the component spinner")
+                (desktop-chat-history-set-activity history :ready)
+                (desktop-shell-tests--check
+                 (not (gtk:widget-visible-p spinner))
+                 "ready feedback hides the component spinner")
+
+                (let ((controllers (desktop-shell-tests--controllers
+                                    conversation-widget)))
+                  (desktop-shell-tests--check
+                   (and (eql 1 (length controllers))
+                        (desktop-shell-tests--same-widget-p
+                         (first controllers) controller))
+                   "the conversation root owns exactly one component focus controller")
+                  (desktop-shell-tests--check
+                   (and controller
+                        (eql gtk:+propagation-phase-capture+
+                             (desktop-shell-tests--propagation-phase controller)))
+                   "the component focus controller stays in the capture phase")
+                  (desktop-shell-tests--check
+                   (desktop-shell-tests--emit-key
+                    controller :key-value #x6c :key-code 0
+                               :state gdk:+modifier-type-control-mask+)
+                   "Ctrl+L is consumed by the component controller")
+                  (desktop-shell-tests--check
+                   (eql 1 focus-calls)
+                   "Ctrl+L focuses the composer through the component")
+                  (desktop-shell-tests--check
+                   (not (desktop-shell-tests--emit-key
+                         controller :key-value #x61 :key-code 0 :state 0))
+                   "an unrelated key passes through the component controller")
+                  (desktop-shell-tests--check
+                   (eql 1 focus-calls)
+                   "an unrelated key does not focus the composer"))
+
+                (desktop-shell-tests--click capabilities-button)
+                (desktop-shell-tests--click capabilities-button)
+                (desktop-shell-tests--check
+                 (and (eql 1 capabilities-created)
+                      (eql 1 capabilities-presented))
+                 "the direct Capabilities control creates and reuses one palette")
+                (dolist (palette palettes)
+                  (handler-case (gtk:window-close palette)
+                    (error () nil))))
+
+              (desktop-shell-tests--check
+               (eq shell
+                   (gethash (desktop-shell-tests--pointer-key root)
+                            *desktop-shell-registry*))
+               "the shell still registers its widget pointer")
+              (desktop-shell-tests--check
+               (and (eq conversation (desktop-shell-conversation-view shell))
+                    (eq operations (desktop-shell-operations-view shell)))
+               "the public view references remain intact"))))))
+     :size '(1180 860))
+    (when lookup-error
+      (error lookup-error))
+    nil))

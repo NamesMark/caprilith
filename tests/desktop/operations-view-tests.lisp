@@ -1042,10 +1042,7 @@
      (lambda (view)
        (desktop-operations-view--organize view)
        (let* ((widget  (desktop-operations-view-widget view))
-              (notebook
-                (desktop-widget-as
-                 (desktop-widget-find-by-name widget "desktop-operations-tabs")
-                 "Notebook"))
+              (notebook (desktop-operations-view-tabs view))
               (pages
                 (loop for index from 0 below (gtk:notebook-n-pages notebook)
                       collect (gtk:scrolled-window-child

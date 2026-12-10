@@ -34,6 +34,7 @@
   (generation 0)
   avatar
   widget
+  tabs
   approval-widget
   approval-title
   approval-entry
@@ -164,7 +165,7 @@
 (defun desktop-operations-view--organize (view)
   "Separate jobs, models, access, and desktop state into scrollable pages."
   (let ((widget (desktop-operations-view-widget view)))
-    (unless (desktop-widget-find-by-name widget "desktop-operations-tabs")
+    (unless (desktop-operations-view-tabs view)
       (let* ((notebook (gtk:make-notebook))
              (jobs     (gtk:make-box :orientation gtk:+orientation-vertical+
                                      :spacing     10))
@@ -179,7 +180,8 @@
                              while child
                              collect child))
              (status   (desktop-operations-view-status-label view)))
-        (setf (gtk:widget-name notebook) "desktop-operations-tabs"
+        (setf (desktop-operations-view-tabs view) notebook
+              (gtk:widget-name notebook) "desktop-operations-tabs"
               (gtk:notebook-scrollable-p notebook) t
               (gtk:widget-hexpand-p notebook) t
               (gtk:widget-vexpand-p notebook) t
@@ -221,6 +223,19 @@
                                               (gtk:make-label :str name))))
         (gtk:box-append widget notebook)
         (gtk:box-append widget status))))
+  nil)
+
+(-> desktop-operations-view-show-page (desktop-operations-view keyword) null)
+(defun desktop-operations-view-show-page (view page)
+  "Select PAGE's index on VIEW's direct notebook."
+  (let ((notebook (desktop-operations-view-tabs view)))
+    (when notebook
+      (setf (gtk:notebook-current-page notebook)
+            (ecase page
+              (:jobs 0)
+              (:models 1)
+              (:access 2)
+              (:desktop 3)))))
   nil)
 
 (-> desktop-capabilities-value-text (t) string)
