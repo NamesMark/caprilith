@@ -172,10 +172,14 @@
     (when notebook
       (setf (gtk:notebook-current-page notebook)
             (ecase page
-              (:jobs 0)
-              (:models 1)
-              (:access 2)
-              (:desktop 3)))))
+              (:jobs
+               0)
+              (:models
+               1)
+              (:access
+               2)
+              (:desktop
+               3)))))
   nil)
 
 (-> desktop-capabilities-value-text (t) string)
@@ -982,10 +986,14 @@ arrives, sends nothing."
         (desktop-operations-view-set-setting view name value))))
   nil)
 
-(-> desktop-operations-view--send-selected-job (desktop-operations-view) null)
-(-> desktop-operations-view--cancel-selected-job (desktop-operations-view) null)
-(-> desktop-operations-view--load-more-transcript (desktop-operations-view) null)
-(-> desktop-operations-view--job-row-activated (desktop-operations-view t) null)
+(declaim (ftype (-> (desktop-operations-view) null)
+                desktop-operations-view--send-selected-job))
+(declaim (ftype (-> (desktop-operations-view) null)
+                desktop-operations-view--cancel-selected-job))
+(declaim (ftype (-> (desktop-operations-view) null)
+                desktop-operations-view--load-more-transcript))
+(declaim (ftype (-> (desktop-operations-view t) null)
+                desktop-operations-view--job-row-activated))
 
 (-> desktop-operations-view-create (desktop-subscription) desktop-operations-view)
 (defun desktop-operations-view-create (subscription)

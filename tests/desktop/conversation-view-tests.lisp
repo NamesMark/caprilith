@@ -232,34 +232,34 @@
 (-> test-desktop-composer-component () null)
 (defun test-desktop-composer-component ()
   "A composer component owns its widgets and installed handlers without a view."
-  (let ((submits 0)
+  (let ((submits  0)
         (captures 0)
-        (removes nil)
-        (steers nil)
-        (focuses 0))
+        (removes  nil)
+        (steers   nil)
+        (focuses  0))
     (desktop-conversation-tests--with-composer
      (lambda (composer)
        (desktop-conversation-composer-set-handlers
         composer
-        :submit-function (lambda () (incf submits))
+        :submit-function  (lambda () (incf submits))
         :capture-function (lambda () (incf captures))
-        :remove-function (lambda (capture-id) (push capture-id removes))
-        :steer-function (lambda (active-p) (push active-p steers))
-        :focus-function (lambda () (incf focuses)))
-       (let ((text             (desktop-conversation-composer-text composer))
-             (buffer           (desktop-conversation-composer-buffer composer))
-             (scroll           (desktop-conversation-composer-scroll composer))
-             (send-button      (desktop-conversation-composer-send-button composer))
-             (capture-button   (desktop-conversation-composer-capture-button composer))
-             (remove-button    (desktop-conversation-composer-remove-attachment-button composer))
-             (steer-toggle     (desktop-conversation-composer-steer-toggle composer))
+        :remove-function  (lambda (capture-id) (push capture-id removes))
+        :steer-function   (lambda (active-p) (push active-p steers))
+        :focus-function   (lambda () (incf focuses)))
+       (let ((text              (desktop-conversation-composer-text composer))
+             (buffer            (desktop-conversation-composer-buffer composer))
+             (scroll            (desktop-conversation-composer-scroll composer))
+             (send-button       (desktop-conversation-composer-send-button composer))
+             (capture-button    (desktop-conversation-composer-capture-button composer))
+             (remove-button     (desktop-conversation-composer-remove-attachment-button composer))
+             (steer-toggle      (desktop-conversation-composer-steer-toggle composer))
              (attachment-widget (desktop-conversation-composer-attachment-widget composer))
-             (preview          (desktop-conversation-composer-attachment-preview composer))
-             (attachment-label (desktop-conversation-composer-attachment-label composer))
-             (composer-widget  (desktop-conversation-composer-composer-widget composer))
-             (help-widget      (desktop-conversation-composer-help-widget composer))
-             (key-controller   (desktop-conversation-composer-key-controller composer))
-             (focus-controller (desktop-conversation-composer-focus-controller composer)))
+             (preview           (desktop-conversation-composer-attachment-preview composer))
+             (attachment-label  (desktop-conversation-composer-attachment-label composer))
+             (composer-widget   (desktop-conversation-composer-composer-widget composer))
+             (help-widget       (desktop-conversation-composer-help-widget composer))
+             (key-controller    (desktop-conversation-composer-key-controller composer))
+             (focus-controller  (desktop-conversation-composer-focus-controller composer)))
          (desktop-conversation-tests--check
           (and text buffer scroll send-button capture-button remove-button
                steer-toggle attachment-widget preview attachment-label
@@ -501,12 +501,12 @@
                   (equal "Latest"
                          (desktop-conversation-tests--button-label second-button)))
              "Latest leaves the second history alone")
-            (let ((first-starts   0)
-                  (first-stops    0)
-                  (second-starts  0)
-                  (second-stops   0)
-                  (start (symbol-function 'gtk:spinner-start))
-                  (stop  (symbol-function 'gtk:spinner-stop)))
+            (let ((first-starts  0)
+                  (first-stops   0)
+                  (second-starts 0)
+                  (second-stops  0)
+                  (start         (symbol-function 'gtk:spinner-start))
+                  (stop          (symbol-function 'gtk:spinner-stop)))
               (test-call-with-function-replacements
                (list
                 (list 'gtk:spinner-start
@@ -638,12 +638,11 @@
                       (not (eql old-close new-close)))
                  "reset installs one fresh connected handler set")
                 (let ((new-connects 0)
-                      (connect (symbol-function 'gtk:connect)))
+                      (connect      (symbol-function 'gtk:connect)))
                   (test-call-with-function-replacements
                    (list
                     (list 'gtk:connect
                           (lambda (object signal function &rest arguments)
-                            (declare (ignore signal))
                             (when (or (desktop-conversation-tests--same-widget-p
                                        object first-adjustment)
                                       (desktop-conversation-tests--same-widget-p
@@ -1430,14 +1429,14 @@
    :schedule-function
    (lambda (dispatcher)
      (declare (ignore dispatcher))
-     (incf (car scheduled-cell)))))
+     (incf (first scheduled-cell)))))
 
 (-> test-desktop-main-loop-dispatcher-bounded-drain () null)
 (defun test-desktop-main-loop-dispatcher-bounded-drain ()
   "The dispatcher drains bounded batches and yields pending work to another idle turn."
-  (let* ((scheduled (list 0))
-         (log       nil)
-         (batches   nil)
+  (let* ((scheduled  (list 0))
+         (log        nil)
+         (batches    nil)
          (dispatcher (desktop-conversation-tests--scheduled-dispatcher
                       :scheduled-cell scheduled)))
     (dotimes (index 2001)
@@ -1446,7 +1445,7 @@
          dispatcher
          (lambda ()
            (push posted-index log)))))
-    (test-assert (eql 1 (car scheduled))
+    (test-assert (eql 1 (first scheduled))
                  "the first post schedules one bounded drain")
     (loop repeat 64
           while (desktop-main-loop-dispatcher-scheduled-p dispatcher)
@@ -1464,11 +1463,11 @@
     (test-assert (and (every (lambda (size) (<= 1 size 32)) batches)
                       (eql 32 (reduce #'max batches)))
                  "no batch runs more than the 32 callback budget")
-    (test-assert (eql 63 (car scheduled))
+    (test-assert (eql 63 (first scheduled))
                  "each non-final batch reschedules the pending work once"))
 
-  (let* ((scheduled (list 0))
-         (log       nil)
+  (let* ((scheduled  (list 0))
+         (log        nil)
          (dispatcher (desktop-conversation-tests--scheduled-dispatcher
                       :scheduled-cell scheduled)))
     (desktop-main-loop-dispatcher-post
@@ -1483,7 +1482,7 @@
     (desktop-main-loop-dispatcher-drain dispatcher)
     (test-assert (equal '(:first :second :nested) (reverse log))
                  "a callback posted during a drain joins the same FIFO")
-    (test-assert (eql 1 (car scheduled))
+    (test-assert (eql 1 (first scheduled))
                  "a callback posted during a drain does not schedule another drain")
     (test-assert (not (desktop-main-loop-dispatcher-scheduled-p dispatcher))
                  "the nested callback finishes in the same batch"))
@@ -1507,7 +1506,7 @@
                  "a slow callback may exceed the time budget on its own batch")
     (test-assert (desktop-main-loop-dispatcher-scheduled-p dispatcher)
                  "work left after the time budget stays scheduled")
-    (test-assert (eql 2 (car scheduled))
+    (test-assert (eql 2 (first scheduled))
                  "an exhausted time budget reschedules the pending work")
     (desktop-main-loop-dispatcher-drain dispatcher)
     (test-assert (equal '(:slow :fast) (reverse log))
@@ -1533,7 +1532,7 @@
                  "closing during a callback clears the schedule")
     (desktop-main-loop-dispatcher-post dispatcher
                                        (lambda () (push :refused log)))
-    (test-assert (eql 1 (car scheduled))
+    (test-assert (eql 1 (first scheduled))
                  "work posted after close schedules nothing")
     (desktop-main-loop-dispatcher-drain dispatcher)
     (test-assert (equal '(:closer) (reverse log))
@@ -2096,13 +2095,13 @@ two") (:bullets ("item")))
      subscription
      (lambda (view)
        (let* ((history-component (desktop-conversation-view-history view))
-              (projection (desktop-conversation-view-projection view))
-              (history    (desktop-chat-history-list history-component))
-              (adjustment (desktop-chat-history-adjustment history-component))
-              (buffer     (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
-              (button     (desktop-chat-history-latest-button history-component))
-              (first-row  (gtk:list-box-get-row-at-index history 0))
-              (second-row (gtk:list-box-get-row-at-index history 1)))
+              (projection        (desktop-conversation-view-projection view))
+              (history           (desktop-chat-history-list history-component))
+              (adjustment        (desktop-chat-history-adjustment history-component))
+              (buffer            (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
+              (button            (desktop-chat-history-latest-button history-component))
+              (first-row         (gtk:list-box-get-row-at-index history 0))
+              (second-row        (gtk:list-box-get-row-at-index history 1)))
          (setf (gtk:adjustment-page-size adjustment) 100.0d0
                (gtk:adjustment-upper adjustment) 400.0d0
                (gtk:text-buffer-text buffer) "unsent draft")
@@ -2211,12 +2210,12 @@ unfinished" :sequence 4))
      subscription
      (lambda (view)
        (let* ((history-component (desktop-conversation-view-history view))
-              (projection (desktop-conversation-view-projection view))
-              (history    (desktop-chat-history-list history-component))
-              (adjustment (desktop-chat-history-adjustment history-component))
-              (buffer     (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
-              (first-row  (gtk:list-box-get-row-at-index history 0))
-              (second-row (gtk:list-box-get-row-at-index history 1)))
+              (projection        (desktop-conversation-view-projection view))
+              (history           (desktop-chat-history-list history-component))
+              (adjustment        (desktop-chat-history-adjustment history-component))
+              (buffer            (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
+              (first-row         (gtk:list-box-get-row-at-index history 0))
+              (second-row        (gtk:list-box-get-row-at-index history 1)))
          (setf (gtk:adjustment-page-size adjustment) 100.0d0
                (gtk:adjustment-upper adjustment) 400.0d0
                (gtk:text-buffer-text buffer) "unsent draft")
@@ -2746,10 +2745,10 @@ unfinished" :sequence 4))
      subscription
      (lambda (view)
        (let* ((history-component (desktop-conversation-view-history view))
-              (history    (desktop-chat-history-list history-component))
-              (adjustment (desktop-chat-history-adjustment history-component))
-              (buffer     (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
-              (first-row  (gtk:list-box-get-row-at-index history 0)))
+              (history           (desktop-chat-history-list history-component))
+              (adjustment        (desktop-chat-history-adjustment history-component))
+              (buffer            (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
+              (first-row         (gtk:list-box-get-row-at-index history 0)))
          (setf (gtk:adjustment-page-size adjustment) 100.0d0
                (gtk:adjustment-upper adjustment) 400.0d0
                (gtk:text-buffer-text buffer) "unsent draft")

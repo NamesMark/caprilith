@@ -92,9 +92,9 @@
          (page-button     (gtk:make-button :label "Activity"))
          (capabilities-button
            (and conversation-view (gtk:make-button :label "Capabilities")))
-         (chat-toggle      (and conversation-view (gtk:make-button :label "Hide chat")))
-         (focus-button     (and conversation-view (gtk:make-button :label "Focus chat")))
-         (compact-button   (gtk:make-button :label "Compact"))
+         (chat-toggle     (and conversation-view (gtk:make-button :label "Hide chat")))
+         (focus-button    (and conversation-view (gtk:make-button :label "Focus chat")))
+         (compact-button  (gtk:make-button :label "Compact"))
          (pages           (gtk:make-box :orientation gtk:+orientation-vertical+
                                         :spacing     0))
          (chat-page       (gtk:make-box :orientation gtk:+orientation-vertical+
@@ -173,7 +173,7 @@
     (gtk:widget-add-css-class widget "background")
     (when avatar
       (let* ((avatar-widget (desktop-avatar-widget avatar))
-             (area (desktop-widget-as avatar-widget "DrawingArea")))
+             (area          (desktop-widget-as avatar-widget "DrawingArea")))
         (setf (gtk:widget-halign avatar-widget) gtk:+align-center+
               (gtk:widget-hexpand-p avatar-widget) t)
         (when area
@@ -187,7 +187,7 @@
       (let* ((conversation-widget
                (desktop-conversation-view-widget conversation-view))
              (composer (desktop-conversation-view-composer conversation-view))
-             (history (desktop-conversation-view-history conversation-view)))
+             (history  (desktop-conversation-view-history conversation-view)))
         (setf (gtk:widget-vexpand-p conversation-widget) t
               (gtk:widget-hexpand-p conversation-widget) t
               (gtk:widget-margin-bottom conversation-widget) 12

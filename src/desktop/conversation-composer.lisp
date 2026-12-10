@@ -161,25 +161,25 @@
 (-> desktop-conversation-composer-create () desktop-conversation-composer)
 (defun desktop-conversation-composer-create ()
   "Construct the composer widgets, controllers, and permanent signal handlers."
-  (let* ((text             (gtk:make-text-view))
-         (buffer           (gtk:text-view-buffer text))
-         (scroll           (gtk:make-scrolled-window))
-         (composer-widget  (gtk:make-box :orientation gtk:+orientation-horizontal+
-                                         :spacing     6))
-         (composer-actions (gtk:make-box :orientation gtk:+orientation-horizontal+
-                                         :spacing     6))
-         (capture-button   (gtk:make-button :label "Capture screen"))
-         (send-button      (gtk:make-button :label "Send"))
-         (attachment-widget (gtk:make-box :orientation gtk:+orientation-horizontal+
-                                          :spacing     6))
+  (let* ((text               (gtk:make-text-view))
+         (buffer             (gtk:text-view-buffer text))
+         (scroll             (gtk:make-scrolled-window))
+         (composer-widget    (gtk:make-box :orientation gtk:+orientation-horizontal+
+                                           :spacing     6))
+         (composer-actions   (gtk:make-box :orientation gtk:+orientation-horizontal+
+                                           :spacing     6))
+         (capture-button     (gtk:make-button :label "Capture screen"))
+         (send-button        (gtk:make-button :label "Send"))
+         (attachment-widget  (gtk:make-box :orientation gtk:+orientation-horizontal+
+                                           :spacing     6))
          (attachment-preview (gtk:make-picture))
-         (attachment-label (gtk:make-label :str ""))
-         (remove-button    (gtk:make-button :label "Remove"))
-         (steer-toggle     (gtk:make-check-button :label "Steer busy turn"))
-         (help-widget      (gtk:make-label
-                            :str "Enter sends · Shift+Enter newline · Ctrl+L message"))
-         (key-controller   (gtk:make-event-controller-key))
-         (focus-controller (gtk:make-event-controller-key)))
+         (attachment-label   (gtk:make-label :str ""))
+         (remove-button      (gtk:make-button :label "Remove"))
+         (steer-toggle       (gtk:make-check-button :label "Steer busy turn"))
+         (help-widget        (gtk:make-label
+                              :str "Enter sends · Shift+Enter newline · Ctrl+L message"))
+         (key-controller     (gtk:make-event-controller-key))
+         (focus-controller   (gtk:make-event-controller-key)))
     (setf (gtk:widget-name text) "desktop-composer"
           (gtk:widget-name scroll) "desktop-composer-scroll"
           (gtk:widget-name send-button) "desktop-send"
@@ -220,20 +220,20 @@
     (gtk:box-append composer-widget composer-actions)
     (let ((component
             (%make-desktop-conversation-composer
-             :text              text
-             :buffer            buffer
-             :scroll            scroll
-             :composer-widget   composer-widget
-             :attachment-widget attachment-widget
-             :attachment-preview attachment-preview
-             :attachment-label attachment-label
-             :send-button       send-button
-             :capture-button    capture-button
+             :text                     text
+             :buffer                   buffer
+             :scroll                   scroll
+             :composer-widget          composer-widget
+             :attachment-widget        attachment-widget
+             :attachment-preview       attachment-preview
+             :attachment-label         attachment-label
+             :send-button              send-button
+             :capture-button           capture-button
              :remove-attachment-button remove-button
-             :steer-toggle      steer-toggle
-             :key-controller    key-controller
-             :focus-controller  focus-controller
-             :help-widget       help-widget)))
+             :steer-toggle             steer-toggle
+             :key-controller           key-controller
+             :focus-controller         focus-controller
+             :help-widget              help-widget)))
       (gtk:connect send-button "clicked"
                    (lambda (button)
                      (declare (ignore button))

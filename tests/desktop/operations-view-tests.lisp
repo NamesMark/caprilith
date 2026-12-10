@@ -1091,7 +1091,7 @@
     (desktop-operations-tests--with-view
      subscription
      (lambda (view)
-       (let* ((widget  (desktop-operations-view-widget view))
+       (let* ((widget   (desktop-operations-view-widget view))
               (notebook (desktop-operations-view-tabs view))
               (pages
                 (loop for index from 0 below (gtk:notebook-n-pages notebook)
@@ -1174,13 +1174,13 @@
          (handler-case
              (progn
                (desktop-operations-view-set-mutation-view operations mutation)
-               (let* ((notebook (desktop-operations-view-tabs operations))
-                      (jobs-page (desktop-operations-view-jobs-page operations))
-                      (models-page (desktop-operations-view-models-page operations))
-                      (access-page (desktop-operations-view-access-page operations))
+               (let* ((notebook     (desktop-operations-view-tabs operations))
+                      (jobs-page    (desktop-operations-view-jobs-page operations))
+                      (models-page  (desktop-operations-view-models-page operations))
+                      (access-page  (desktop-operations-view-access-page operations))
                       (desktop-page (desktop-operations-view-desktop-page operations))
-                      (plan (desktop-operations-view-plan-label operations))
-                      (jobs (desktop-operations-view-jobs-list operations))
+                      (plan         (desktop-operations-view-plan-label operations))
+                      (jobs         (desktop-operations-view-jobs-list operations))
                       (transcript
                         (desktop-operations-view-transcript-label operations))
                       (input-buffer
@@ -1268,8 +1268,8 @@
                        (gtk:widget-visible-p (desktop-shell-activity-page shell))
                        (eql 1 (gtk:notebook-current-page notebook)))
                   "Model settings opens Activity and selects the Models page")
-                 (let* ((layout (desktop-shell-layout shell))
-                        (pages (desktop-shell-pages shell))
+                 (let* ((layout          (desktop-shell-layout shell))
+                        (pages           (desktop-shell-pages shell))
                         (activity-scroll (desktop-shell-activity-scroll shell)))
                    (desktop-shell-layout-apply layout 1920)
                    (destructuring-bind

@@ -84,9 +84,9 @@
             (gtk:connect adjustment "value-changed"
                          (lambda (changed)
                            (unless (desktop-chat-history-updating-p history)
-                             (let* ((upper      (gtk:adjustment-upper changed))
-                                    (page-size  (gtk:adjustment-page-size changed))
-                                    (end        (max 0 (- upper page-size))))
+                             (let* ((upper     (gtk:adjustment-upper changed))
+                                    (page-size (gtk:adjustment-page-size changed))
+                                    (end       (max 0 (- upper page-size))))
                                (setf (desktop-chat-history-following-p history)
                                      (>= (gtk:adjustment-value changed)
                                          (- end 1.0d0))))

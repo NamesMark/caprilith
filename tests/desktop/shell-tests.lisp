@@ -659,12 +659,12 @@ windows immediately; a deferred test closes them from its own later callback."
             (eql 1 (desktop-shell-tests--count-by-name widget name))
             (format nil "the shell constructs one ~A control" name)))
          (dolist (slot slots)
-           (let ((named (desktop-widget-find-by-name widget (car slot))))
+           (let ((named (desktop-widget-find-by-name widget (first slot))))
              (desktop-shell-tests--check
-              (and (cdr slot) named
-                   (desktop-shell-tests--same-widget-p (cdr slot) named))
+              (and (rest slot) named
+                   (desktop-shell-tests--same-widget-p (rest slot) named))
               (format nil "the direct ~A slot owns the one constructed widget"
-                      (car slot)))))
+                      (first slot)))))
          (desktop-shell-tests--check
           (eq shell
               (gethash (desktop-shell-tests--pointer-key widget)
@@ -758,14 +758,14 @@ windows immediately; a deferred test closes them from its own later callback."
     (desktop-shell-tests--with-shell
      subscription
      (lambda (shell)
-       (let* ((root           (desktop-shell-widget shell))
-              (layout         (desktop-shell-layout shell))
-              (header         (desktop-widget-find-by-name
-                               root "desktop-shell-header"))
-              (pages          (desktop-widget-find-by-name
-                               root "desktop-shell-pages"))
-              (view           (desktop-conversation-view-widget
-                               (desktop-shell-conversation-view shell))))
+       (let* ((root   (desktop-shell-widget shell))
+              (layout (desktop-shell-layout shell))
+              (header (desktop-widget-find-by-name
+                       root "desktop-shell-header"))
+              (pages  (desktop-widget-find-by-name
+                       root "desktop-shell-pages"))
+              (view   (desktop-conversation-view-widget
+                       (desktop-shell-conversation-view shell))))
          (labels ((check-gutters (width description)
                     (destructuring-bind
                         (mode gutter activity orientation spacing chat-width)
@@ -874,14 +874,14 @@ windows immediately; a deferred test closes them from its own later callback."
      subscription
      (lambda (window shell conversation operations avatar close)
        (declare (ignore operations avatar))
-       (let* ((root   (desktop-shell-widget shell))
-              (header (desktop-widget-find-by-name root "desktop-shell-header"))
-              (pages  (desktop-widget-find-by-name root "desktop-shell-pages"))
-              (stage  (desktop-widget-find-by-name root "desktop-companion-stage"))
+       (let* ((root            (desktop-shell-widget shell))
+              (header          (desktop-widget-find-by-name root "desktop-shell-header"))
+              (pages           (desktop-widget-find-by-name root "desktop-shell-pages"))
+              (stage           (desktop-widget-find-by-name root "desktop-companion-stage"))
               (activity-scroll (desktop-widget-find-by-name
                                 root "desktop-activity-scroll"))
-              (chat-page (desktop-shell-chat-page shell))
-              (view   (desktop-conversation-view-widget conversation)))
+              (chat-page       (desktop-shell-chat-page shell))
+              (view            (desktop-conversation-view-widget conversation)))
          (labels
              ((check-policy (width &optional (geometry-p t))
                 (destructuring-bind
@@ -896,8 +896,10 @@ windows immediately; a deferred test closes them from its own later callback."
                              mode width)))
                   (desktop-shell-tests--check
                    (and (= (ecase orientation
-                             (:horizontal gtk:+orientation-horizontal+)
-                             (:vertical gtk:+orientation-vertical+))
+                             (:horizontal
+                              gtk:+orientation-horizontal+)
+                             (:vertical
+                              gtk:+orientation-vertical+))
                            (gir:invoke (chat-page 'get-orientation)))
                         (= spacing (gir:invoke (chat-page 'get-spacing))))
                    (format nil "the ~D pixel layout applies its orientation and ~D pixel spacing"
@@ -930,29 +932,30 @@ windows immediately; a deferred test closes them from its own later callback."
                                               (- (third view-bounds)
                                                  (first view-bounds))))
                            (stage-bounds (desktop-shell-tests--bounds stage root)))
-                    (desktop-shell-tests--check
-                     (and view-bounds stage-bounds
-                          (<= 0 (first view-bounds))
-                          (<= (third view-bounds) (gtk:widget-width root))
-                          (<= (third stage-bounds) (gtk:widget-width root)))
-                     (format nil "the ~D pixel layout does not overflow horizontally"
-                             width))
-                    (desktop-shell-tests--check
-                     (and view-width (<= view-width chat-width))
-                     (format nil "chat stays within its ~D pixel allocation at ~D pixels"
-                             chat-width width))
-                    (when (= width 1180)
-                      (desktop-shell-tests--check
-                       (and (= 24 spacing)
-                            (= 24 (- (first view-bounds)
-                                     (third stage-bounds)))
-                            (= +desktop-avatar-size+
-                               (gtk:widget-width stage)))
-                       "the 1,180 pixel window keeps a 420 pixel companion and 24 pixel spacing")
-                      (desktop-shell-tests--check
-                       (and view-width (= 712 view-width))
-                       (format nil "the 1,180 pixel window allocates exactly 712 pixels to chat (actual ~A)"
-                               view-width)))))))
+                     (desktop-shell-tests--check
+                      (and view-bounds stage-bounds
+                           (<= 0 (first view-bounds))
+                           (<= (third view-bounds) (gtk:widget-width root))
+                           (<= (third stage-bounds) (gtk:widget-width root)))
+                      (format nil "the ~D pixel layout does not overflow horizontally"
+                              width))
+                     (desktop-shell-tests--check
+                      (and view-width (<= view-width chat-width))
+                      (format nil "chat stays within its ~D pixel allocation at ~D pixels"
+                              chat-width width))
+                     (when (= width 1180)
+                       (desktop-shell-tests--check
+                        (and (= 24 spacing)
+                             (= 24 (- (first view-bounds)
+                                      (third stage-bounds)))
+                             (= +desktop-avatar-size+
+                                (gtk:widget-width stage)))
+                        "the 1,180 pixel window keeps a 420 pixel companion and 24 pixel spacing")
+                       (desktop-shell-tests--check
+                        (and view-width (= 712 view-width))
+                        (format nil "the 1,180 pixel window allocates exactly 712 pixels to chat (actual ~A)"
+                                view-width)))))))
+
               (wait-for-width (width attempts continuation)
                 (let* ((layout  (desktop-shell-layout shell))
                        (ready-p (and (= width (gtk:widget-width window))
@@ -977,6 +980,7 @@ windows immediately; a deferred test closes them from its own later callback."
                       (lambda ()
                         (wait-for-width width (1- attempts) continuation)
                         nil))))))
+
               (check-owner-layout (width)
                 (desktop-shell-layout-apply (desktop-shell-layout shell) width)
                 (check-policy width nil)))
@@ -1008,8 +1012,8 @@ windows immediately; a deferred test closes them from its own later callback."
               (check-owner-layout 1179)
               (check-owner-layout 2560)
               (funcall close))))
-           nil))
-     :size '(1180 860)
+         nil))
+     :size       '(1180 860)
      :deferred-p t)
     nil))
 
@@ -1037,7 +1041,7 @@ windows immediately; a deferred test closes them from its own later callback."
                              (desktop-conversation-view-composer conversation)))
               (draft        "draft kept through layout")
               (attachment   (list :capture-id "focus-attachment"
-                                  :pathname "/tmp/focus.png"))
+                                  :pathname   "/tmp/focus.png"))
               (avatar-state (desktop-avatar-state avatar))
               (default      (multiple-value-list
                              (gtk:window-default-size window)))
@@ -1056,6 +1060,7 @@ windows immediately; a deferred test closes them from its own later callback."
                              (list (gtk:widget-width window)
                                    (gtk:widget-height window))))
                  description))
+
               (check-preserved (description)
                 (desktop-shell-tests--check
                  (and (equal draft (gtk:text-buffer-text buffer))
@@ -2499,12 +2504,12 @@ the allocated bounds rather than the narrower content width."
 (-> test-desktop-shell-direct-ownership () null)
 (defun test-desktop-shell-direct-ownership ()
   "The shell composes controls directly and needs no named lookup after construction."
-  (let ((subscription (desktop-shell-tests--subscription))
-        (lookup-error nil)
-        (capabilities-created 0)
+  (let ((subscription           (desktop-shell-tests--subscription))
+        (lookup-error           nil)
+        (capabilities-created   0)
         (capabilities-presented 0)
-        (palettes nil)
-        (focus-calls 0))
+        (palettes               nil)
+        (focus-calls            0))
     (desktop-shell-tests--with-shell-window
      subscription
      (lambda (window shell conversation operations avatar close)
@@ -2542,9 +2547,9 @@ the allocated bounds rather than the narrower content width."
                 (setf lookup-error condition)))
             (unless lookup-error
               (let* ((operations-widget (desktop-operations-view-widget operations))
-                     (notebook (desktop-operations-view-tabs operations))
-                     (named (desktop-shell-tests--sole-named-widget
-                             operations-widget "desktop-operations-tabs")))
+                     (notebook          (desktop-operations-view-tabs operations))
+                     (named             (desktop-shell-tests--sole-named-widget
+                                         operations-widget "desktop-operations-tabs")))
                 (desktop-shell-tests--check
                  (and notebook named
                       (desktop-shell-tests--same-widget-p notebook named))
@@ -2601,36 +2606,36 @@ the allocated bounds rather than the narrower content width."
                  (and (= 12 (gtk:widget-margin-start (desktop-shell-header shell)))
                       (= 12 (gtk:widget-margin-end (desktop-shell-header shell))))
                  "the 760 pixel layout keeps its header gutters"))
-              (let* ((chat-toggle (desktop-shell-chat-toggle shell))
-                     (focus-button (desktop-shell-focus-button shell))
-                     (compact-button (desktop-shell-compact-button shell))
+              (let* ((chat-toggle         (desktop-shell-chat-toggle shell))
+                     (focus-button        (desktop-shell-focus-button shell))
+                     (compact-button      (desktop-shell-compact-button shell))
                      (capabilities-button (desktop-shell-capabilities-button shell))
-                     (slots (list (cons "desktop-chat-toggle" chat-toggle)
-                                  (cons "desktop-focus-chat" focus-button)
-                                  (cons "desktop-compact-window" compact-button)
-                                  (cons "desktop-capabilities-button"
-                                        capabilities-button)))
+                     (slots               (list (cons "desktop-chat-toggle" chat-toggle)
+                                                (cons "desktop-focus-chat" focus-button)
+                                                (cons "desktop-compact-window" compact-button)
+                                                (cons "desktop-capabilities-button"
+                                                      capabilities-button)))
                      (conversation-widget
                        (desktop-conversation-view-widget conversation))
-                     (composer (desktop-conversation-view-composer conversation))
-                     (history (desktop-conversation-view-history conversation))
-                     (latest (desktop-chat-history-latest-button history))
-                     (spinner (desktop-chat-history-spinner history))
-                     (adjustment (desktop-chat-history-adjustment history))
-                     (controller (desktop-conversation-composer-focus-controller
-                                  composer)))
+                     (composer            (desktop-conversation-view-composer conversation))
+                     (history             (desktop-conversation-view-history conversation))
+                     (latest              (desktop-chat-history-latest-button history))
+                     (spinner             (desktop-chat-history-spinner history))
+                     (adjustment          (desktop-chat-history-adjustment history))
+                     (controller          (desktop-conversation-composer-focus-controller
+                                           composer)))
                 (dolist (slot slots)
                   (let ((named (desktop-shell-tests--sole-named-widget
-                                root (car slot))))
+                                root (first slot))))
                     (desktop-shell-tests--check
-                     (and (cdr slot) named
-                          (desktop-shell-tests--same-widget-p (cdr slot) named))
+                     (and (rest slot) named
+                          (desktop-shell-tests--same-widget-p (rest slot) named))
                      (format nil "the direct ~A slot owns the one named widget"
-                             (car slot)))
+                             (first slot)))
                     (desktop-shell-tests--check
-                     (eql 1 (desktop-shell-tests--count-by-name root (car slot)))
+                     (eql 1 (desktop-shell-tests--count-by-name root (first slot)))
                      (format nil "the shell composes exactly one ~A"
-                             (car slot)))))
+                             (first slot)))))
                 (desktop-shell-tests--check
                  (and (equal "Compact"
                              (desktop-shell-tests--button-label compact-button))

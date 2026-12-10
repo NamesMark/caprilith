@@ -88,12 +88,12 @@
   "Run queued callbacks in post order within the callback and time budgets.
 
 Pending work stays scheduled and is scheduled again outside the lock."
-  (let* ((units     internal-time-units-per-second)
-         (deadline  (+ (get-internal-real-time)
-                       (ceiling (* +desktop-main-loop-dispatch-millisecond-budget+
-                                   units)
-                                1000)))
-         (count     0)
+  (let* ((units      internal-time-units-per-second)
+         (deadline   (+ (get-internal-real-time)
+                        (ceiling (* +desktop-main-loop-dispatch-millisecond-budget+
+                                    units)
+                                 1000)))
+         (count      0)
          (schedule-p nil)
          (finished-p nil))
     (loop
@@ -113,13 +113,14 @@ Pending work stays scheduled and is scheduled again outside the lock."
               (error (condition)
                 (warn "Autolith desktop dispatch failed: ~A" condition))))
         (incf count)
-        (let ((queue nil)
+        (let ((queue    nil)
               (closed-p nil))
           (with-lock-held ((desktop-main-loop-dispatcher-lock dispatcher))
             (setf queue    (desktop-main-loop-dispatcher-queue dispatcher)
                   closed-p (desktop-main-loop-dispatcher-closed-p dispatcher))
             (cond
-              (closed-p nil)
+              (closed-p
+               nil)
               ((null queue)
                (setf (desktop-main-loop-dispatcher-scheduled-p dispatcher) nil))
               ((or (>= count +desktop-main-loop-dispatch-callback-budget+)
@@ -182,14 +183,22 @@ Pending work stays scheduled and is scheduled again outside the lock."
 
 ;;; Conversation intents load after this file; the constructor and recovery
 ;;; callbacks reference them before their definitions.
-(-> desktop-conversation-view-submit (desktop-conversation-view) (option string))
-(-> desktop-conversation-view-retry-turn (desktop-conversation-view) (option string))
-(-> desktop-conversation-view-select-channel (desktop-conversation-view string) null)
-(-> desktop-conversation-view-new-chat (desktop-conversation-view) null)
-(-> desktop-conversation-view-capture-screen (desktop-conversation-view) null)
-(-> desktop-conversation-view-remove-attachment (desktop-conversation-view string) null)
-(-> desktop-conversation-view-cancel-turn (desktop-conversation-view) null)
-(-> desktop-conversation-view-reconnect (desktop-conversation-view) null)
+(declaim (ftype (-> (desktop-conversation-view) (option string))
+                desktop-conversation-view-submit))
+(declaim (ftype (-> (desktop-conversation-view) (option string))
+                desktop-conversation-view-retry-turn))
+(declaim (ftype (-> (desktop-conversation-view string) null)
+                desktop-conversation-view-select-channel))
+(declaim (ftype (-> (desktop-conversation-view) null)
+                desktop-conversation-view-new-chat))
+(declaim (ftype (-> (desktop-conversation-view) null)
+                desktop-conversation-view-capture-screen))
+(declaim (ftype (-> (desktop-conversation-view string) null)
+                desktop-conversation-view-remove-attachment))
+(declaim (ftype (-> (desktop-conversation-view) null)
+                desktop-conversation-view-cancel-turn))
+(declaim (ftype (-> (desktop-conversation-view) null)
+                desktop-conversation-view-reconnect))
 
 (-> desktop-conversation-view--post-main (desktop-conversation-view function) null)
 (defun desktop-conversation-view--post-main (view function)
@@ -1353,7 +1362,6 @@ reachable while jobs and settings remain on the activity page."
                            :turn-started :tool-call-started :tool-execution-started))
                  (member (getf state :avatar) '(:thinking :acting :waiting))))))
 
-
 (-> desktop-conversation-view-focus-composer (desktop-conversation-view) null)
 (defun desktop-conversation-view-focus-composer (view)
   "Move keyboard focus to VIEW's message field."
@@ -1380,25 +1388,25 @@ reachable while jobs and settings remain on the activity page."
 (-> desktop-conversation-view-create (desktop-subscription) desktop-conversation-view)
 (defun desktop-conversation-view-create (subscription)
   "Create the GTK conversation surface for SUBSCRIPTION."
-  (let* ((projection       (desktop-subscription-projection subscription))
-         (view-widget      (gtk:make-box :orientation gtk:+orientation-vertical+
-                                         :spacing     6))
-         (navigation       (gtk:make-box :orientation gtk:+orientation-horizontal+
-                                         :spacing     8))
-         (channels-toggle  (gtk:make-button :label "Channels"))
-         (new-chat         (gtk:make-button :label "New chat"))
-         (body             (gtk:make-box :orientation gtk:+orientation-horizontal+
-                                         :spacing     8))
-         (channel-list     (gtk:make-list-box))
-         (channel-panel    (gtk:make-scrolled-window))
-         (main             (gtk:make-box :orientation gtk:+orientation-vertical+
-                                         :spacing     6))
-         (history          (desktop-chat-history-create))
-         (approval-slot    (gtk:make-box :orientation gtk:+orientation-vertical+
-                                         :spacing     4))
-         (composer         (desktop-conversation-composer-create))
-         (context-label    (gtk:make-label :str ""))
-         (status           (gtk:make-label :str "")))
+  (let* ((projection      (desktop-subscription-projection subscription))
+         (view-widget     (gtk:make-box :orientation gtk:+orientation-vertical+
+                                        :spacing     6))
+         (navigation      (gtk:make-box :orientation gtk:+orientation-horizontal+
+                                        :spacing     8))
+         (channels-toggle (gtk:make-button :label "Channels"))
+         (new-chat        (gtk:make-button :label "New chat"))
+         (body            (gtk:make-box :orientation gtk:+orientation-horizontal+
+                                        :spacing     8))
+         (channel-list    (gtk:make-list-box))
+         (channel-panel   (gtk:make-scrolled-window))
+         (main            (gtk:make-box :orientation gtk:+orientation-vertical+
+                                        :spacing     6))
+         (history         (desktop-chat-history-create))
+         (approval-slot   (gtk:make-box :orientation gtk:+orientation-vertical+
+                                        :spacing     4))
+         (composer        (desktop-conversation-composer-create))
+         (context-label   (gtk:make-label :str ""))
+         (status          (gtk:make-label :str "")))
     (setf (gtk:widget-name view-widget) "desktop-conversation-view"
           (gtk:widget-name navigation) "desktop-conversation-nav"
           (gtk:widget-name channels-toggle) "desktop-channels-toggle"
@@ -1462,31 +1470,31 @@ reachable while jobs and settings remain on the activity page."
     (gtk:widget-add-controller
      view-widget (desktop-conversation-composer-focus-controller composer))
     (let ((view (%make-desktop-conversation-view
-                 :subscription             subscription
-                 :projection               projection
-                 :dispatcher               (desktop-main-loop-dispatcher-create)
-                 :widget                   view-widget
-                 :navigation               navigation
-                 :channels-toggle          channels-toggle
-                 :channel-panel            channel-panel
-                 :channel-list             channel-list
-                 :history                  history
-                 :approval-slot            approval-slot
-                 :composer                 composer
-                 :new-chat-button          new-chat
-                 :status-label             status
-                 :context-label            context-label)))
+                 :subscription    subscription
+                 :projection      projection
+                 :dispatcher      (desktop-main-loop-dispatcher-create)
+                 :widget          view-widget
+                 :navigation      navigation
+                 :channels-toggle channels-toggle
+                 :channel-panel   channel-panel
+                 :channel-list    channel-list
+                 :history         history
+                 :approval-slot   approval-slot
+                 :composer        composer
+                 :new-chat-button new-chat
+                 :status-label    status
+                 :context-label   context-label)))
       (desktop-conversation-composer-set-handlers
        composer
-       :submit-function (lambda () (desktop-conversation-view-submit view))
+       :submit-function  (lambda () (desktop-conversation-view-submit view))
        :capture-function (lambda () (desktop-conversation-view-capture-screen view))
-       :remove-function (lambda (capture-id)
-                          (desktop-conversation-view-remove-attachment
-                           view capture-id))
-       :steer-function (lambda (active-p)
-                         (declare (ignore active-p))
-                         nil)
-       :focus-function (lambda () (desktop-conversation-view-focus-composer view)))
+       :remove-function  (lambda (capture-id)
+                           (desktop-conversation-view-remove-attachment
+                            view capture-id))
+       :steer-function   (lambda (active-p)
+                           (declare (ignore active-p))
+                           nil)
+       :focus-function   (lambda () (desktop-conversation-view-focus-composer view)))
       (multiple-value-bind (recovery update)
           (desktop-chat-recovery-panel
            (list :copy-command

@@ -77,9 +77,11 @@ subtraction."
    (cffi:foreign-symbol-pointer "gtk_orientable_set_orientation")
    ()
    :pointer (gobject:object-pointer box)
-   :int (ecase orientation
-          (:horizontal gtk:+orientation-horizontal+)
-          (:vertical gtk:+orientation-vertical+))
+   :int     (ecase orientation
+              (:horizontal
+               gtk:+orientation-horizontal+)
+              (:vertical
+               gtk:+orientation-vertical+))
    :void)
   nil)
 
@@ -90,14 +92,14 @@ subtraction."
    (cffi:foreign-symbol-pointer "gtk_box_set_spacing")
    ()
    :pointer (gobject:object-pointer box)
-   :int spacing
+   :int     spacing
    :void)
   nil)
 
 (-> desktop-shell-layout--sync-chat-toggle (desktop-shell-layout) null)
 (defun desktop-shell-layout--sync-chat-toggle (layout)
   "Name LAYOUT's chat toggle after its conversation visibility."
-  (let ((toggle      (desktop-shell-layout-chat-toggle layout))
+  (let ((toggle       (desktop-shell-layout-chat-toggle layout))
         (conversation (desktop-shell-layout-conversation layout)))
     (when toggle
       (setf (gtk:button-label (desktop-widget-as toggle "Button"))
@@ -175,13 +177,13 @@ subtraction."
 (-> desktop-shell-layout-compact-window (desktop-shell-layout) null)
 (defun desktop-shell-layout-compact-window (layout)
   "Leave fullscreen or maximized mode and restore the companion window size."
-  (let* ((root        (desktop-shell-layout-root layout))
-         (window      (and root
-                           (desktop-widget-as (gtk:widget-root root) "Window")))
+  (let* ((root         (desktop-shell-layout-root layout))
+         (window       (and root
+                            (desktop-widget-as (gtk:widget-root root) "Window")))
          (conversation (desktop-shell-layout-conversation layout))
          (activity     (desktop-shell-layout-activity-page layout))
-         (expanded-p  (or (and conversation (gtk:widget-visible-p conversation))
-                          (and activity (gtk:widget-visible-p activity)))))
+         (expanded-p   (or (and conversation (gtk:widget-visible-p conversation))
+                           (and activity (gtk:widget-visible-p activity)))))
     (when window
       (gtk:window-unfullscreen window)
       (gtk:window-unmaximize window)
