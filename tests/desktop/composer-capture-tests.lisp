@@ -65,14 +65,14 @@
         (desktop-portal-fake-connection-emitted-p connection) nil
         (desktop-portal-fake-connection-handle-path connection) nil)
   (desktop-conversation-tests--click
-   (desktop-conversation-view-capture-button view))
+   (desktop-conversation-composer-capture-button (desktop-conversation-view-composer view)))
   (let ((scheduled (first (first tasks))))
     (when scheduled
       (funcall scheduled))
     (desktop-conversation-tests--check
      (desktop-composer-capture-tests--drain view)
      "the capture UI queue settles within 64 bounded turns"))
-  (desktop-conversation-view-attachment view))
+  (desktop-conversation-composer-attachment (desktop-conversation-view-composer view)))
 
 (-> test-desktop-composer-capture-lifecycle () null)
 (defun test-desktop-composer-capture-lifecycle ()
@@ -106,7 +106,7 @@
                        (setf (desktop-conversation-view-worker-function view)
                              (lambda (function) (push function (first tasks))))
                        (desktop-conversation-tests--click
-                        (desktop-conversation-view-capture-button view))
+                        (desktop-conversation-composer-capture-button (desktop-conversation-view-composer view)))
                        (desktop-conversation-tests--check
                         (eql 1 (length (first tasks)))
                         "Capture screen only schedules one worker task")
@@ -117,7 +117,7 @@
                        (desktop-main-loop-dispatcher-drain
                         (desktop-conversation-view-dispatcher view))
                        (let* ((attachment
-                                (desktop-conversation-view-attachment view))
+                                (desktop-conversation-composer-attachment (desktop-conversation-view-composer view)))
                               (image      (getf attachment :pathname))
                               (directory
                                 (desktop-composer-capture-tests--image-directory
@@ -128,13 +128,13 @@
                           "Capture stores only the identifier and exact absolute path")
                          (desktop-conversation-tests--check
                           (gtk:widget-visible-p
-                           (desktop-conversation-view-attachment-box view))
+                           (desktop-conversation-composer-attachment-widget (desktop-conversation-view-composer view)))
                           "Capture makes the local preview visible")
                          (desktop-conversation-tests--check
                           (search (file-namestring image)
                                   (gtk:label-label
-                                   (desktop-conversation-view-attachment-label
-                                    view)))
+                                   (desktop-conversation-composer-attachment-label
+                                    (desktop-conversation-view-composer view))))
                           "The preview names the captured screenshot")
                          (desktop-conversation-tests--check
                           (eq :file
@@ -146,13 +146,13 @@
                                 (desktop-portal-fake-connection-calls connection)))
                           "Capture screen makes exactly one portal call")
                          (desktop-conversation-tests--click
-                          (desktop-conversation-view-remove-attachment-button view))
+                          (desktop-conversation-composer-remove-attachment-button (desktop-conversation-view-composer view)))
                          (desktop-conversation-tests--check
-                          (null (desktop-conversation-view-attachment view))
+                          (null (desktop-conversation-composer-attachment (desktop-conversation-view-composer view)))
                           "Remove clears the preview state")
                          (desktop-conversation-tests--check
                           (not (gtk:widget-visible-p
-                                (desktop-conversation-view-attachment-box view)))
+                                (desktop-conversation-composer-attachment-widget (desktop-conversation-view-composer view))))
                           "Remove hides the local preview")
                          (desktop-conversation-tests--check
                           (desktop-capture-tests--wait-until
@@ -178,7 +178,7 @@
                              10)
                             "Closing the window deletes the unsubmitted temporary")
                            (desktop-conversation-tests--check
-                            (null (desktop-conversation-view-attachment view))
+                            (null (desktop-conversation-composer-attachment (desktop-conversation-view-composer view)))
                             "Closing the window clears the unsubmitted preview")))
                        (desktop-conversation-tests--check
                         (= 2 (length
@@ -229,7 +229,7 @@
                                 (desktop-composer-capture-tests--image-directory
                                  image)))
                          (setf (gtk:text-buffer-text
-                                (desktop-conversation-view-composer-buffer view))
+                                (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
                                "  explain this  ")
                          (let ((submission-id (desktop-conversation-view-submit view)))
                            (desktop-conversation-tests--check
@@ -239,7 +239,7 @@
                             (null (first submits))
                             "Submit only schedules its worker call")
                            (desktop-conversation-tests--check
-                            (getf (desktop-conversation-view-attachment view)
+                            (getf (desktop-conversation-composer-attachment (desktop-conversation-view-composer view))
                                   :capture-id)
                             "The preview remains until the submission is confirmed")
                            (funcall (first (first tasks)))
@@ -260,19 +260,20 @@
                                    (null (getf call :steer-p)))
                               "Submit preserves the existing provenance and steering")
                              (desktop-conversation-tests--check
-                              (desktop-capture-tests--wait-until
+                              (desktop-composer-capture-tests--wait-drained-until
+                               view
                                (lambda ()
                                  (null (platform-path-status
                                         *platform* directory :follow-links-p nil)))
                                10)
                               "Confirmed publication deletes the temporary")
                              (desktop-conversation-tests--check
-                              (null (desktop-conversation-view-attachment view))
+                              (null (desktop-conversation-composer-attachment (desktop-conversation-view-composer view)))
                               "Confirmed publication clears the preview")
                              (desktop-conversation-tests--check
                               (not (gtk:widget-visible-p
-                                    (desktop-conversation-view-attachment-box
-                                     view)))
+                                    (desktop-conversation-composer-attachment-widget
+                                     (desktop-conversation-view-composer view))))
                               "Confirmed publication hides the preview")))
                          (desktop-projection-reset
                           (desktop-conversation-view-projection view)
@@ -285,7 +286,7 @@
                                    (getf attachment :pathname)))
                                 (before (length (first submits))))
                            (setf (gtk:text-buffer-text
-                                  (desktop-conversation-view-composer-buffer view))
+                                  (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
                                  "  keep this draft  ")
                            (desktop-conversation-tests--check
                             (null (desktop-conversation-view-submit view))
@@ -296,11 +297,11 @@
                            (desktop-conversation-tests--check
                             (equal "  keep this draft  "
                                    (gtk:text-buffer-text
-                                    (desktop-conversation-view-composer-buffer
-                                     view)))
+                                    (desktop-conversation-composer-buffer
+                                     (desktop-conversation-view-composer view))))
                             "A disconnected submit preserves the exact draft")
                            (desktop-conversation-tests--check
-                            (getf (desktop-conversation-view-attachment view)
+                            (getf (desktop-conversation-composer-attachment (desktop-conversation-view-composer view))
                                   :capture-id)
                             "A disconnected submit preserves the preview")
                            (desktop-conversation-tests--check
@@ -331,31 +332,32 @@
                                     connection))))
                            (setf (first mode) ':failure)
                            (setf (gtk:text-buffer-text
-                                  (desktop-conversation-view-composer-buffer view))
+                                  (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
                                  "validate")
                            (desktop-conversation-view-submit view)
                            (funcall (first (first tasks)))
                            (desktop-main-loop-dispatcher-drain
                             (desktop-conversation-view-dispatcher view))
                            (desktop-conversation-tests--check
-                            (desktop-capture-tests--wait-until
+                            (desktop-composer-capture-tests--wait-drained-until
+                             view
                              (lambda ()
                                (null (platform-path-status
                                       *platform* directory :follow-links-p nil)))
                              10)
                             "Terminal validation failure deletes the temporary")
                            (desktop-conversation-tests--check
-                            (null (desktop-conversation-view-attachment view))
+                            (null (desktop-conversation-composer-attachment (desktop-conversation-view-composer view)))
                             "Terminal validation failure clears the preview")
                            (desktop-conversation-tests--check
                             (equal "validate"
                                    (gtk:text-buffer-text
-                                    (desktop-conversation-view-composer-buffer
-                                     view)))
+                                    (desktop-conversation-composer-buffer
+                                     (desktop-conversation-view-composer view))))
                             "Terminal validation failure preserves the draft")
                            (desktop-conversation-tests--check
                             (gtk:widget-sensitive-p
-                             (desktop-conversation-view-capture-button view))
+                             (desktop-conversation-composer-capture-button (desktop-conversation-view-composer view)))
                             "Terminal validation failure re-enables capture")
                            (desktop-conversation-tests--check
                             (= portal-calls
@@ -525,15 +527,17 @@
                                 view tasks connection))
                              (image (pathname (getf attachment :pathname))))
                         (setf (gtk:text-buffer-text
-                               (desktop-conversation-view-composer-buffer view))
+                               (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
                               "switch image")
                         (desktop-conversation-view-submit view)
                         (funcall (first (first tasks)))
                         (desktop-main-loop-dispatcher-drain
                          (desktop-conversation-view-dispatcher view))
                         (test-assert
-                         (desktop-capture-tests--wait-until
-                          (lambda () (null (probe-file image))) 10)
+                         (desktop-composer-capture-tests--wait-drained-until
+                          view
+                          (lambda () (null (probe-file image)))
+                          10)
                          "admission released the desktop temporary")
                         (desktop-conversation-view-select-channel view new-id)
                         (setf switch-task (first (first tasks)))
@@ -547,7 +551,7 @@
                                              (desktop-conversation-view-subscription
                                               view)))
                                      "the view adopts the replacement channel")
-                        (test-assert (null (desktop-conversation-view-attachment view))
+                        (test-assert (null (desktop-conversation-composer-attachment (desktop-conversation-view-composer view)))
                                      "the pending image does not wedge the composer")
                         (let ((next
                                 (desktop-composer-capture-tests--capture
@@ -647,7 +651,7 @@
                                 view tasks connection))
                              (image (pathname (getf attachment :pathname))))
                         (setf (gtk:text-buffer-text
-                               (desktop-conversation-view-composer-buffer view))
+                               (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
                               "queued image")
                         (desktop-conversation-view-submit view)
                         (funcall (first (first tasks)))
@@ -674,7 +678,7 @@
                                             application)))
                                      "the queued turn reuses the prepared artifact"))
                       (setf (first blocked) t)
-                      (setf (desktop-conversation-view-steer-p view) t)
+                      (setf (desktop-conversation-composer-steer-p (desktop-conversation-view-composer view)) t)
                       (desktop-subscription-submit subscription "hold for steering"
                                                    :submission-id "hold-steering")
                       (test-assert (sb-thread:wait-on-semaphore entered :timeout 15)
@@ -686,7 +690,7 @@
                                 view tasks connection))
                              (image (pathname (getf attachment :pathname))))
                         (setf (gtk:text-buffer-text
-                               (desktop-conversation-view-composer-buffer view))
+                               (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
                               "steered image")
                         (desktop-conversation-view-submit view)
                         (funcall (first (first tasks)))
@@ -718,7 +722,7 @@
                              (image (pathname (getf attachment :pathname))))
                         (setf (first blocked) nil)
                         (setf (gtk:text-buffer-text
-                               (desktop-conversation-view-composer-buffer view))
+                               (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
                               "ordinary prompt image")
                         (desktop-conversation-view-submit view)
                         (funcall (first (first tasks)))
@@ -806,7 +810,7 @@
                                  view tasks connection))
                               (image (pathname (getf attachment :pathname))))
                          (setf (gtk:text-buffer-text
-                                (desktop-conversation-view-composer-buffer view))
+                                (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
                                "interrupted image")
                          (desktop-conversation-view-submit view)
                          (funcall (first (first tasks)))
@@ -817,16 +821,16 @@
                          (test-assert
                           (equal "interrupted image"
                                  (gtk:text-buffer-text
-                                  (desktop-conversation-view-composer-buffer view)))
+                                  (desktop-conversation-composer-buffer (desktop-conversation-view-composer view))))
                           "an interrupted submit keeps the draft")
                          (test-assert
                           (non-empty-string-p
-                           (getf (desktop-conversation-view-attachment view)
+                           (getf (desktop-conversation-composer-attachment (desktop-conversation-view-composer view))
                                  :capture-id))
                           "an interrupted submit keeps the preview")
                          (setf (first tasks) nil)
                          (desktop-conversation-tests--click
-                          (desktop-conversation-view-capture-button view))
+                          (desktop-conversation-composer-capture-button (desktop-conversation-view-composer view)))
                          (test-assert (null (first tasks))
                                       "an attached preview blocks a second capture")
                          (let ((teardown
@@ -886,7 +890,7 @@
                              (lambda (function) (push function (first tasks))))
                        (setf (first tasks) nil)
                        (desktop-conversation-tests--click
-                        (desktop-conversation-view-capture-button view))
+                        (desktop-conversation-composer-capture-button (desktop-conversation-view-composer view)))
                        (let ((worker
                                (sb-thread:make-thread
                                 (lambda () (funcall (first (first tasks))))
@@ -895,7 +899,7 @@
                        (desktop-main-loop-dispatcher-drain
                         (desktop-conversation-view-dispatcher view))
                        (let ((attachment
-                               (desktop-conversation-view-attachment view)))
+                               (desktop-conversation-composer-attachment (desktop-conversation-view-composer view))))
                          (test-assert (and decode-thread
                                            (not (eq decode-thread main-thread)))
                                       "decode runs off the GTK main loop")
@@ -903,11 +907,11 @@
                           (desktop-conversation-tests--same-widget-p
                            texture
                            (gtk:picture-paintable
-                            (desktop-conversation-view-attachment-preview view)))
+                            (desktop-conversation-composer-attachment-preview (desktop-conversation-view-composer view))))
                           "the decoded texture is installed on the preview")
                          (test-assert (gtk:widget-visible-p
-                                       (desktop-conversation-view-attachment-box
-                                        view))
+                                       (desktop-conversation-composer-attachment-widget
+                                        (desktop-conversation-view-composer view)))
                                       "the decoded preview stays visible")
                          (desktop-conversation-view-remove-attachment
                           view (getf attachment :capture-id))))))))
@@ -950,9 +954,9 @@
                              (desktop-portal-fake-connection-emitted-p connection) nil
                              (desktop-portal-fake-connection-handle-path connection) nil)
                        (desktop-conversation-tests--click
-                        (desktop-conversation-view-capture-button view))
+                        (desktop-conversation-composer-capture-button (desktop-conversation-view-composer view)))
                        (desktop-conversation-tests--click
-                        (desktop-conversation-view-capture-button view))
+                        (desktop-conversation-composer-capture-button (desktop-conversation-view-composer view)))
                        (desktop-conversation-tests--check
                         (eql 1 (length (first tasks)))
                         "two rapid Capture clicks schedule one portal capture")
@@ -964,13 +968,13 @@
                               (desktop-portal-fake-connection-calls connection)))
                         "two rapid Capture clicks make one portal request")
                        (let* ((attachment
-                                (desktop-conversation-view-attachment view))
+                                (desktop-conversation-composer-attachment (desktop-conversation-view-composer view)))
                               (image     (getf attachment :pathname))
                               (directory
                                 (desktop-composer-capture-tests--image-directory
                                  image))
                               (buffer
-                                (desktop-conversation-view-composer-buffer view)))
+                                (desktop-conversation-composer-buffer (desktop-conversation-view-composer view))))
                          (setf (first tasks) nil
                                (gtk:text-buffer-text buffer) "  double  ")
                          (let ((first-id (desktop-conversation-view-submit view)))
@@ -984,10 +988,10 @@
                             (eql 1 (length (first tasks)))
                             "only one submission worker is scheduled")
                            (desktop-conversation-tests--click
-                            (desktop-conversation-view-remove-attachment-button
-                             view))
+                            (desktop-conversation-composer-remove-attachment-button
+                             (desktop-conversation-view-composer view)))
                            (desktop-conversation-tests--check
-                            (and (desktop-conversation-view-attachment view)
+                            (and (desktop-conversation-composer-attachment (desktop-conversation-view-composer view))
                                  (probe-file (pathname image)))
                             "Remove before acknowledgement keeps the server-needed temporary")
                            (funcall (first (first tasks)))
@@ -1002,13 +1006,14 @@
                                          :image-pathnames))
                             "the single submission carries the exact image")
                            (desktop-conversation-tests--check
-                            (null (desktop-conversation-view-attachment view))
+                            (null (desktop-conversation-composer-attachment (desktop-conversation-view-composer view)))
                             "the terminal outcome clears the attachment")
                            (desktop-conversation-tests--check
                             (equal "" (gtk:text-buffer-text buffer))
                             "the admitted draft clears")
                            (desktop-conversation-tests--check
-                            (desktop-capture-tests--wait-until
+                            (desktop-composer-capture-tests--wait-drained-until
+                             view
                              (lambda ()
                                (null (platform-path-status
                                       *platform* directory :follow-links-p nil)))
@@ -1069,7 +1074,7 @@
               (desktop-conversation-tests--with-view
                subscription
                (lambda (view)
-                 (let ((buffer     (desktop-conversation-view-composer-buffer view))
+                 (let ((buffer     (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
                        (projection (desktop-conversation-view-projection view))
                        (old        (channel-subscription-connection subscription)))
                    (setf (gtk:text-buffer-text buffer) "keep this draft")

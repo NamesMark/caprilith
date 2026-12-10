@@ -5,15 +5,6 @@
 ;;; Defined by the operations view, which loads after this file.
 (declaim (special +desktop-operations-transcript-limit+))
 
-(defparameter +desktop-key-return+ #xFF0D
-  "The GTK key value of the main Return key.")
-
-(defparameter +desktop-key-keypad-enter+ #xFF8D
-  "The GTK key value of the keypad Enter key.")
-
-(defparameter +desktop-shift-mask+ #x01
-  "The GTK modifier mask for Shift.")
-
 (defparameter +desktop-main-loop-dispatch-callback-budget+ 32
   "The most callbacks one dispatcher drain runs before yielding.")
 
@@ -153,19 +144,6 @@ Pending work stays scheduled and is scheduled again outside the lock."
          (warn "Autolith desktop worker failed: ~A" condition))))
    :name "Autolith desktop worker"))
 
-(defstruct (desktop-composer-state
-            (:constructor %make-desktop-composer-state))
-  "GTK-thread-owned composer submission and attachment lifecycle."
-  (attachment
-   nil
-   :type (option list))
-  (capture-pending-p
-   nil
-   :type boolean)
-  (submission
-   nil
-   :type (option list)))
-
 (defstruct (desktop-conversation-view
             (:constructor %make-desktop-conversation-view))
   "The GTK conversation surface built over one desktop subscription."
@@ -182,22 +160,10 @@ Pending work stays scheduled and is scheduled again outside the lock."
   history-scroll
   approval-slot
   composer
-  composer-buffer
-  composer-scroll
-  send-button
-  key-controller
   new-chat-button
   status-label
   avatar
   operations-view
-  steer-toggle
-  capture-button
-  attachment-box
-  attachment-preview
-  attachment-label
-  remove-attachment-button
-  (composer-state (%make-desktop-composer-state) :read-only t)
-  (steer-p nil)
   (channel-ids nil)
   (last-conversations :unset)
   (scroll-handler nil)
@@ -215,33 +181,17 @@ Pending work stays scheduled and is scheduled again outside the lock."
   (progress nil)
   (progress-watched-p nil))
 
-(-> desktop-conversation-view-attachment (desktop-conversation-view) (option list))
-(defun desktop-conversation-view-attachment (view)
-  "Return VIEW's unsubmitted local attachment, or NIL."
-  (desktop-composer-state-attachment
-   (desktop-conversation-view-composer-state view)))
-
-(-> desktop-conversation-view--set-attachment-state
-    (desktop-conversation-view (option list))
-    null)
-(defun desktop-conversation-view--set-attachment-state (view attachment)
-  "Store ATTACHMENT in VIEW's composer state."
-  (setf (desktop-composer-state-attachment
-         (desktop-conversation-view-composer-state view))
-        attachment)
-  nil)
-
 (-> desktop-conversation-view--submission-pending-p (desktop-conversation-view) boolean)
 (defun desktop-conversation-view--submission-pending-p (view)
   "Return whether VIEW's composer has a submission awaiting its outcome."
-  (not (null (desktop-composer-state-submission
-              (desktop-conversation-view-composer-state view)))))
+  (not (null (desktop-conversation-composer-submission
+              (desktop-conversation-view-composer view)))))
 
 (-> desktop-conversation-view--capture-pending-p (desktop-conversation-view) boolean)
 (defun desktop-conversation-view--capture-pending-p (view)
   "Return whether VIEW's composer has a capture awaiting its worker."
-  (desktop-composer-state-capture-pending-p
-   (desktop-conversation-view-composer-state view)))
+  (desktop-conversation-composer-capture-pending-p
+   (desktop-conversation-view-composer view)))
 
 (-> desktop-conversation-view--post-main (desktop-conversation-view function) null)
 (defun desktop-conversation-view--post-main (view function)
@@ -738,20 +688,6 @@ A pending action stays visible but cannot be repeated."
                              (not (null (member action (getf note :actions))))
                              (gtk:widget-sensitive-p button)
                              (not (member action pending))))))))
-
-(-> desktop-chat-focus-shortcut-p (t t) boolean)
-(defun desktop-chat-focus-shortcut-p (key-value modifiers)
-  "Recognize Ctrl+L while allowing lock and Shift bits but excluding Alt and Super."
-  (let ((mask (logior gdk:+modifier-type-control-mask+
-                      gdk:+modifier-type-alt-mask+
-                      gdk:+modifier-type-super-mask+
-                      gdk:+modifier-type-hyper-mask+
-                      gdk:+modifier-type-meta-mask+)))
-    (if (and (member key-value '(#x6c #x4c))
-             (= (logand (or modifiers 0) mask)
-                gdk:+modifier-type-control-mask+))
-        t
-        nil)))
 
 (-> desktop-conversation-view--history-at-end-p (desktop-conversation-view) boolean)
 (defun desktop-conversation-view--history-at-end-p (view)
@@ -1649,32 +1585,11 @@ reachable while jobs and settings remain on the activity page."
     null)
 (defun desktop-conversation-view--set-attachment (view capture texture)
   "Install CAPTURE's decoded TEXTURE and exact local pathname as VIEW's preview."
-  (let ((image (getf capture :pathname)))
-    (desktop-conversation-view--set-attachment-state
-     view (list :capture-id (getf capture :id)
-                :pathname   image))
-    (setf (gtk:picture-paintable
-           (desktop-conversation-view-attachment-preview view))
-          texture
-          (gtk:label-text (desktop-conversation-view-attachment-label view))
-          (format nil "Screenshot: ~A" (file-namestring image))
-          (gtk:widget-visible-p (desktop-conversation-view-attachment-box view)) t
-          (gtk:widget-sensitive-p (desktop-conversation-view-capture-button view)) nil))
-  nil)
-
-(-> desktop-conversation-view--clear-attachment-widgets
-    (desktop-conversation-view)
-    null)
-(defun desktop-conversation-view--clear-attachment-widgets (view)
-  "Hide VIEW's preview, leaving any owned capture for its worker to release."
-  (setf (gtk:label-text (desktop-conversation-view-attachment-label view)) ""
-        (gtk:picture-paintable
-         (desktop-conversation-view-attachment-preview view))
-        nil
-        (gtk:widget-visible-p (desktop-conversation-view-attachment-box view)) nil
-        (gtk:widget-sensitive-p (desktop-conversation-view-capture-button view)) t
-        (gtk:widget-sensitive-p
-         (desktop-conversation-view-remove-attachment-button view)) t)
+  (desktop-conversation-composer-set-attachment
+   (desktop-conversation-view-composer view)
+   (list :capture-id (getf capture :id)
+         :pathname   (getf capture :pathname))
+   texture)
   nil)
 
 (-> desktop-conversation-view--release-capture
@@ -1690,9 +1605,10 @@ reachable while jobs and settings remain on the activity page."
 (-> desktop-conversation-view-release-attachment (desktop-conversation-view) null)
 (defun desktop-conversation-view-release-attachment (view)
   "Forget and release VIEW's unsubmitted local capture."
-  (let ((attachment (desktop-conversation-view-attachment view)))
+  (let* ((composer   (desktop-conversation-view-composer view))
+         (attachment (desktop-conversation-composer-attachment composer)))
     (when attachment
-      (desktop-conversation-view--set-attachment-state view nil)
+      (setf (desktop-conversation-composer-attachment composer) nil)
       (desktop-conversation-view--release-capture
        view (getf attachment :capture-id))))
   nil)
@@ -1704,11 +1620,11 @@ reachable while jobs and settings remain on the activity page."
 The GTK callback only schedules work; the portal wait and image validation run
 on the capture worker. A pending capture or submission owns the composer until
 its terminal outcome."
-  (let ((composer (desktop-conversation-view-composer-state view)))
-    (unless (or (desktop-composer-state-attachment composer)
-                (desktop-composer-state-capture-pending-p composer)
-                (desktop-composer-state-submission composer))
-      (setf (desktop-composer-state-capture-pending-p composer) t)
+  (let ((composer (desktop-conversation-view-composer view)))
+    (unless (or (desktop-conversation-composer-attachment composer)
+                (desktop-conversation-composer-capture-pending-p composer)
+                (desktop-conversation-composer-submission composer))
+      (setf (desktop-conversation-composer-capture-pending-p composer) t)
       (desktop-conversation-view--post-worker
        view
        (lambda ()
@@ -1732,7 +1648,7 @@ its terminal outcome."
            (desktop-conversation-view--post-main
             view
             (lambda ()
-              (setf (desktop-composer-state-capture-pending-p composer) nil)
+              (setf (desktop-conversation-composer-capture-pending-p composer) nil)
               (cond
                 (texture
                  (desktop-conversation-view--set-attachment view capture texture))
@@ -1753,13 +1669,14 @@ its terminal outcome."
 A capture already admitted for submission is owned by that submission and is
 released only by its terminal outcome, so Remove is refused while a submission
 or capture is in flight."
-  (let ((attachment (desktop-conversation-view-attachment view)))
+  (let* ((composer   (desktop-conversation-view-composer view))
+         (attachment (desktop-conversation-composer-attachment composer)))
     (when (and attachment
                (equal capture-id (getf attachment :capture-id))
                (not (desktop-conversation-view--submission-pending-p view))
                (not (desktop-conversation-view--capture-pending-p view)))
-      (desktop-conversation-view--set-attachment-state view nil)
-      (desktop-conversation-view--clear-attachment-widgets view)
+      (setf (desktop-conversation-composer-attachment composer) nil)
+      (desktop-conversation-composer-clear-attachment composer)
       (desktop-conversation-view--release-capture view capture-id)))
   nil)
 
@@ -1767,7 +1684,10 @@ or capture is in flight."
 (defun desktop-conversation-view--source (view state)
   "Return the submission provenance STATE and VIEW's steering choice select."
   (if (desktop-conversation-view--busy-p state)
-      (if (desktop-conversation-view-steer-p view) :steering :queue)
+      (if (desktop-conversation-composer-steer-p
+           (desktop-conversation-view-composer view))
+          :steering
+          :queue)
       :prompt))
 
 (-> desktop-conversation-view--submit-text
@@ -1820,26 +1740,26 @@ captured again."
 The draft is cleared only after admission and only when it still matches the
 submitted text. A failed submission releases its image; an unknown outcome
 keeps it because the server may still need it."
-  (let* ((composer   (desktop-conversation-view-composer-state view))
-         (submission (desktop-composer-state-submission composer)))
+  (let* ((composer   (desktop-conversation-view-composer view))
+         (submission (desktop-conversation-composer-submission composer)))
     (when (and submission (equal submission-id (getf submission :id)))
-      (setf (desktop-composer-state-submission composer) nil)
+      (setf (desktop-conversation-composer-submission composer) nil)
       (let ((attachment      (getf submission :attachment))
             (submitted-draft (getf submission :draft)))
         (ecase outcome
           (:admitted
            (when attachment
-             (desktop-conversation-view--set-attachment-state view nil)
-             (desktop-conversation-view--clear-attachment-widgets view)
+             (setf (desktop-conversation-composer-attachment composer) nil)
+             (desktop-conversation-composer-clear-attachment composer)
              (desktop-conversation-view--release-capture
               view (getf attachment :capture-id)))
-           (let ((buffer (desktop-conversation-view-composer-buffer view)))
+           (let ((buffer (desktop-conversation-composer-buffer composer)))
              (when (equal (gtk:text-buffer-text buffer) submitted-draft)
                (setf (gtk:text-buffer-text buffer) ""))))
           (:failed
            (when attachment
-             (desktop-conversation-view--set-attachment-state view nil)
-             (desktop-conversation-view--clear-attachment-widgets view)
+             (setf (desktop-conversation-composer-attachment composer) nil)
+             (desktop-conversation-composer-clear-attachment composer)
              (desktop-conversation-view--release-capture
               view (getf attachment :capture-id)))
            (desktop-conversation-view--set-status view (princ-to-string condition)))
@@ -1875,8 +1795,8 @@ the attachment flag keeps it out of text-only Retry."
           (if (> (length history) limit)
               (subseq history 0 limit)
               history))
-    (setf (desktop-composer-state-submission
-           (desktop-conversation-view-composer-state view))
+    (setf (desktop-conversation-composer-submission
+           (desktop-conversation-view-composer view))
           (list :id         submission-id
                 :text       text
                 :draft      draft
@@ -1921,15 +1841,15 @@ submission. One in-flight submission owns the composer until its terminal
 outcome, so repeated Enter presses and Capture clicks are ignored."
   (let* ((projection (desktop-conversation-view-projection view))
          (state      (desktop-projection-state projection))
-         (buffer     (desktop-conversation-view-composer-buffer view))
+         (composer   (desktop-conversation-view-composer view))
+         (buffer     (desktop-conversation-composer-buffer composer))
          (draft      (gtk:text-buffer-text buffer))
          (text       (string-trim '(#\Space #\Tab #\Newline #\Return) draft))
-         (composer   (desktop-conversation-view-composer-state view))
-         (attachment (desktop-composer-state-attachment composer)))
+         (attachment (desktop-conversation-composer-attachment composer)))
     (cond
-      ((desktop-composer-state-submission composer)
+      ((desktop-conversation-composer-submission composer)
        nil)
-      ((desktop-composer-state-capture-pending-p composer)
+      ((desktop-conversation-composer-capture-pending-p composer)
        (desktop-conversation-view--set-status
         view "The screen capture is not ready yet.")
        nil)
@@ -2034,32 +1954,11 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
 (-> desktop-conversation-view-focus-composer (desktop-conversation-view) null)
 (defun desktop-conversation-view-focus-composer (view)
   "Move keyboard focus to VIEW's message field."
-  (let ((composer (desktop-conversation-view-composer view)))
-    (when composer
-      (gtk:widget-grab-focus composer)))
+  (let ((text (desktop-conversation-composer-text
+               (desktop-conversation-view-composer view))))
+    (when text
+      (gtk:widget-grab-focus text)))
   nil)
-
-(-> desktop-conversation-view--insert-newline (desktop-conversation-view) null)
-(defun desktop-conversation-view--insert-newline (view)
-  "Insert one newline at the composer's cursor."
-  (gtk:text-buffer-insert-at-cursor
-   (desktop-conversation-view-composer-buffer view)
-   (string #\Newline))
-  nil)
-
-(-> desktop-conversation-view--composer-key-pressed (desktop-conversation-view t t) boolean)
-(defun desktop-conversation-view--composer-key-pressed (view key-value state)
-  "Handle RETURN-like KEY-VALUE with GTK modifier STATE for VIEW's composer."
-  (cond
-    ((not (member key-value (list +desktop-key-return+
-                                  +desktop-key-keypad-enter+)))
-     nil)
-    ((logtest +desktop-shift-mask+ (or state 0))
-     (desktop-conversation-view--insert-newline view)
-     t)
-    (t
-     (desktop-conversation-view-submit view)
-     t)))
 
 (-> desktop-conversation-view--channel-activated
     (desktop-conversation-view t) null)
@@ -2097,22 +1996,8 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
          (history-scroll   (gtk:make-scrolled-window))
          (approval-slot    (gtk:make-box :orientation gtk:+orientation-vertical+
                                          :spacing     4))
-         (composer         (gtk:make-text-view))
-         (composer-buffer  (gtk:text-view-buffer composer))
-         (composer-scroll  (gtk:make-scrolled-window))
+         (composer         (desktop-conversation-composer-create))
          (context-label    (gtk:make-label :str ""))
-         (composer-row     (gtk:make-box :orientation gtk:+orientation-horizontal+
-                                         :spacing     6))
-         (composer-actions (gtk:make-box :orientation gtk:+orientation-horizontal+
-                                         :spacing     6))
-         (capture-button   (gtk:make-button :label "Capture screen"))
-         (send-button      (gtk:make-button :label "Send"))
-         (attachment-box   (gtk:make-box :orientation gtk:+orientation-horizontal+
-                                         :spacing     6))
-         (attachment-image (gtk:make-picture))
-         (attachment-label (gtk:make-label :str ""))
-         (remove-button    (gtk:make-button :label "Remove"))
-         (steer-toggle     (gtk:make-check-button :label "Steer busy turn"))
          (status           (gtk:make-label :str "")))
     (setf (gtk:widget-name view-widget) "desktop-conversation-view"
           (gtk:widget-name navigation) "desktop-conversation-nav"
@@ -2122,15 +2007,7 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
           (gtk:widget-name history-list) "desktop-history-list"
           (gtk:widget-name history-scroll) "desktop-history-scroll"
           (gtk:widget-name approval-slot) "desktop-approval-slot"
-          (gtk:widget-name composer) "desktop-composer"
-          (gtk:widget-name composer-scroll) "desktop-composer-scroll"
-          (gtk:widget-name send-button) "desktop-send"
           (gtk:widget-name new-chat) "desktop-new-chat"
-          (gtk:widget-name steer-toggle) "desktop-steer-toggle"
-          (gtk:widget-name capture-button) "desktop-capture-screen"
-          (gtk:widget-name attachment-box) "desktop-attachment-box"
-          (gtk:widget-name attachment-image) "desktop-attachment-preview"
-          (gtk:widget-name remove-button) "desktop-attachment-remove"
           (gtk:widget-name status) "desktop-status"
           (gtk:widget-name context-label) "desktop-context-label"
           (gtk:label-ellipsize context-label)
@@ -2140,11 +2017,6 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
           (gtk:widget-tooltip-text channels-toggle)
           "Show or hide the channel list"
           (gtk:widget-tooltip-text new-chat) "Start a new conversation"
-          (gtk:widget-tooltip-text capture-button)
-          "Capture this screen and attach it to your next message"
-          (gtk:widget-tooltip-text send-button) "Send message (Enter)"
-          (gtk:widget-tooltip-text steer-toggle)
-          "Send the next message into the running turn instead of queueing it"
           (gtk:widget-hexpand-p view-widget) t
           (gtk:widget-vexpand-p view-widget) t
           (gtk:widget-hexpand-p body) t
@@ -2156,8 +2028,6 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
           (gtk:widget-vexpand-p main) t
           (gtk:widget-vexpand-p history-scroll) t
           (gtk:widget-hexpand-p history-scroll) t
-          (gtk:widget-hexpand-p composer-scroll) t
-          (gtk:widget-size-request composer-scroll) '(-1 70)
           (gtk:label-ellipsize status)
           gtk:+inscription-overflow-ellipsize-end+
           (gtk:label-max-width-chars status) 28
@@ -2166,7 +2036,6 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
           (gtk:list-box-activate-on-single-click-p channel-list) t
           (gtk:scrolled-window-child channel-panel) channel-list
           (gtk:scrolled-window-child history-scroll) history-content
-          (gtk:scrolled-window-child composer-scroll) composer
           (gtk:scrolled-window-min-content-height history-scroll) 0
           (gtk:widget-margin-start view-widget) 8
           (gtk:widget-margin-end view-widget) 8
@@ -2175,27 +2044,25 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
     (gtk:box-append navigation channels-toggle)
     (gtk:box-append navigation new-chat)
     (gtk:box-append navigation status)
-    (gtk:box-append navigation steer-toggle)
+    (gtk:box-append navigation
+                    (desktop-conversation-composer-steer-toggle composer))
     (gtk:box-append history-content history-list)
     (gtk:box-append history-content approval-slot)
     (gtk:box-append main history-scroll)
-    (gtk:box-append attachment-box attachment-image)
-    (gtk:box-append attachment-box attachment-label)
-    (gtk:box-append attachment-box remove-button)
-    (setf (gtk:widget-visible-p attachment-box) nil
-          (gtk:widget-size-request attachment-image) '(120 90))
-    (gtk:box-append main attachment-box)
-    (gtk:box-append composer-row composer-scroll)
-    (gtk:box-append composer-actions capture-button)
-    (gtk:box-append composer-actions send-button)
-    (gtk:box-append composer-row composer-actions)
+    (gtk:box-append main
+                    (desktop-conversation-composer-attachment-widget composer))
     (gtk:widget-add-css-class context-label "dim-label")
     (gtk:box-append main context-label)
-    (gtk:box-append main composer-row)
+    (gtk:box-append main
+                    (desktop-conversation-composer-composer-widget composer))
     (gtk:box-append body channel-panel)
     (gtk:box-append body main)
     (gtk:box-append view-widget navigation)
     (gtk:box-append view-widget body)
+    (gtk:box-append view-widget
+                    (desktop-conversation-composer-help-widget composer))
+    (gtk:widget-add-controller
+     view-widget (desktop-conversation-composer-focus-controller composer))
     (let ((view (%make-desktop-conversation-view
                  :subscription             subscription
                  :projection               projection
@@ -2209,18 +2076,20 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
                  :history-scroll           history-scroll
                  :approval-slot            approval-slot
                  :composer                 composer
-                 :composer-buffer          composer-buffer
-                 :composer-scroll          composer-scroll
-                 :send-button              send-button
                  :new-chat-button          new-chat
                  :status-label             status
-                 :context-label            context-label
-                 :steer-toggle             steer-toggle
-                 :capture-button           capture-button
-                 :attachment-box           attachment-box
-                 :attachment-preview       attachment-image
-                 :attachment-label         attachment-label
-                 :remove-attachment-button remove-button)))
+                 :context-label            context-label)))
+      (desktop-conversation-composer-set-handlers
+       composer
+       :submit-function (lambda () (desktop-conversation-view-submit view))
+       :capture-function (lambda () (desktop-conversation-view-capture-screen view))
+       :remove-function (lambda (capture-id)
+                          (desktop-conversation-view-remove-attachment
+                           view capture-id))
+       :steer-function (lambda (active-p)
+                         (declare (ignore active-p))
+                         nil)
+       :focus-function (lambda () (desktop-conversation-view-focus-composer view)))
       (multiple-value-bind (recovery update)
           (desktop-chat-recovery-panel
            (list :copy-command
@@ -2253,7 +2122,9 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
                  (lambda (button)
                    (declare (ignore button))
                    (desktop-conversation-view-reconnect view))))
-        (gtk:box-insert-child-after main recovery attachment-box)
+        (gtk:box-insert-child-after
+         main recovery
+         (desktop-conversation-composer-attachment-widget composer))
         (setf (desktop-conversation-view-recovery-update view) update))
       ;; The progress watcher stops while the chat is hidden, and a stalled
       ;; turn publishes no event that would restart it.
@@ -2278,36 +2149,6 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
                    (lambda (button)
                      (declare (ignore button))
                      (desktop-conversation-view-new-chat view)))
-      (gtk:connect send-button "clicked"
-                   (lambda (button)
-                     (declare (ignore button))
-                     (desktop-conversation-view-submit view)))
-      (gtk:connect steer-toggle "toggled"
-                   (lambda (button)
-                     (setf (desktop-conversation-view-steer-p view)
-                           (gtk:check-button-active-p button))))
-      (gtk:connect capture-button "clicked"
-                   (lambda (button)
-                     (declare (ignore button))
-                     (desktop-conversation-view-capture-screen view)))
-      (gtk:connect remove-button "clicked"
-                   (lambda (button)
-                     (declare (ignore button))
-                     (let ((attachment
-                             (desktop-conversation-view-attachment view)))
-                       (when attachment
-                         (desktop-conversation-view-remove-attachment
-                          view (getf attachment :capture-id))))))
-      (let ((controller (gtk:make-event-controller-key)))
-        (setf (gtk:event-controller-propagation-phase controller)
-              gtk:+propagation-phase-capture+)
-        (gtk:connect controller "key-pressed"
-                     (lambda (controller key-value key-code state)
-                       (declare (ignore controller key-code))
-                       (desktop-conversation-view--composer-key-pressed
-                        view key-value state)))
-        (gtk:widget-add-controller composer controller)
-        (setf (desktop-conversation-view-key-controller view) controller))
       (desktop-conversation-view--install-dispatch view subscription)
       (desktop-conversation-view--render view)
       view)))

@@ -257,8 +257,9 @@ windows immediately; a deferred test closes them from its own later callback."
          (desktop-shell-tests--check
           (desktop-shell-tests--ancestor-p
            (desktop-shell-widget shell)
-           (desktop-conversation-view-composer
-            (desktop-shell-conversation-view shell)))
+           (desktop-conversation-composer-composer-widget
+            (desktop-conversation-view-composer
+             (desktop-shell-conversation-view shell))))
           "the composer is part of the chat page")
          (desktop-shell-tests--check
           (desktop-shell-tests--ancestor-p
@@ -269,8 +270,9 @@ windows immediately; a deferred test closes them from its own later callback."
          (desktop-shell-tests--check
           (desktop-shell-tests--ancestor-p
            (desktop-shell-widget shell)
-           (desktop-conversation-view-capture-button
-            (desktop-shell-conversation-view shell)))
+           (desktop-conversation-composer-capture-button
+            (desktop-conversation-view-composer
+             (desktop-shell-conversation-view shell))))
           "Capture screen is part of the chat page")
          (desktop-shell-tests--check
           (desktop-shell-tests--ancestor-p
@@ -331,12 +333,12 @@ windows immediately; a deferred test closes them from its own later callback."
         "history can expand into the available height")
        (desktop-shell-tests--check
         (>= (gtk:widget-height
-             (desktop-conversation-view-composer-scroll conversation))
+             (desktop-conversation-composer-scroll (desktop-conversation-view-composer conversation)))
             64)
         "the composer keeps a usable height")
        (desktop-shell-tests--check
         (>= (gtk:widget-width
-             (desktop-conversation-view-composer-scroll conversation))
+             (desktop-conversation-composer-scroll (desktop-conversation-view-composer conversation)))
             200)
         "the composer keeps a usable width")
        (desktop-shell-tests--check
@@ -1017,8 +1019,8 @@ windows immediately; a deferred test closes them from its own later callback."
               (page         (desktop-widget-find-by-name
                              root "desktop-page-switch"))
               (view         (desktop-conversation-view-widget conversation))
-              (buffer       (desktop-conversation-view-composer-buffer
-                             conversation))
+              (buffer       (desktop-conversation-composer-buffer
+                             (desktop-conversation-view-composer conversation)))
               (draft        "draft kept through layout")
               (attachment   (list :capture-id "focus-attachment"
                                   :pathname "/tmp/focus.png"))
@@ -1028,7 +1030,8 @@ windows immediately; a deferred test closes them from its own later callback."
               (actual       (list (gtk:widget-width window)
                                   (gtk:widget-height window))))
          (setf (gtk:text-buffer-text buffer) draft)
-         (desktop-conversation-view--set-attachment-state conversation attachment)
+         (desktop-conversation-composer-set-attachment
+          (desktop-conversation-view-composer conversation) attachment nil)
          (labels
              ((check-unchanged (description)
                 (desktop-shell-tests--check
@@ -1043,7 +1046,7 @@ windows immediately; a deferred test closes them from its own later callback."
                 (desktop-shell-tests--check
                  (and (equal draft (gtk:text-buffer-text buffer))
                       (equal attachment
-                             (desktop-conversation-view-attachment conversation))
+                             (desktop-conversation-composer-attachment (desktop-conversation-view-composer conversation)))
                       (eq avatar-state (desktop-avatar-state avatar))
                       (desktop-avatar-reduced-motion-p avatar))
                  description)))
@@ -1159,21 +1162,28 @@ windows immediately; a deferred test closes them from its own later callback."
        (let* ((widget      (desktop-shell-widget shell))
               (view-widget (desktop-conversation-view-widget
                             (desktop-shell-conversation-view shell)))
+              (composer    (desktop-conversation-view-composer
+                            (desktop-shell-conversation-view shell)))
               (controllers (desktop-shell-tests--controllers view-widget))
-              (controller  (first controllers))
-              (help        (desktop-widget-find-by-name
-                            widget "desktop-composer-help"))
+              (controller  (desktop-conversation-composer-focus-controller
+                            composer))
+              (help        (desktop-conversation-composer-help-widget composer))
               (focused     nil))
          (desktop-shell-tests--check
           (eql 1 (length controllers))
-          "the shell adds exactly one composer shortcut controller")
+          "the conversation root owns exactly one composer shortcut controller")
+         (desktop-shell-tests--check
+          (and controller
+               (desktop-shell-tests--same-widget-p
+                (first controllers) controller))
+          "the conversation root owns the component's focus controller")
          (desktop-shell-tests--check
           (and controller
                (eql gtk:+propagation-phase-capture+
                     (desktop-shell-tests--propagation-phase controller)))
           "the composer shortcut controller runs in the capture phase")
          (desktop-shell-tests--check help
-                                      "the shell installs its composer help")
+                                      "the component owns its composer help")
          (desktop-shell-tests--check
           (equal "Enter sends · Shift+Enter newline · Ctrl+L message"
                  (desktop-shell-tests--label-text help))
@@ -1536,7 +1546,7 @@ windows immediately; a deferred test closes them from its own later callback."
             (lambda (shell)
               (let* ((widget       (desktop-shell-widget shell))
                      (conversation (desktop-shell-conversation-view shell))
-                     (buffer       (desktop-conversation-view-composer-buffer conversation))
+                     (buffer       (desktop-conversation-composer-buffer (desktop-conversation-view-composer conversation)))
                      (command      (desktop-widget-find-by-name
                                     widget "desktop-recovery-command"))
                      (copy         (desktop-shell-tests--recovery-button
@@ -1687,8 +1697,8 @@ windows immediately; a deferred test closes them from its own later callback."
           (let* ((widget       (desktop-shell-widget shell))
                  (conversation (desktop-shell-conversation-view shell))
                  (projection   (desktop-conversation-view-projection conversation))
-                 (buffer       (desktop-conversation-view-composer-buffer conversation))
-                 (composer     (desktop-conversation-view-composer-state conversation))
+                 (buffer       (desktop-conversation-composer-buffer (desktop-conversation-view-composer conversation)))
+                 (composer     (desktop-conversation-view-composer conversation))
                  (pending      (list :id "in-flight" :text "earlier" :draft "earlier"))
                  (reconnect    (desktop-shell-tests--recovery-button widget :reconnect)))
             (labels ((apply-event (event)
@@ -1721,7 +1731,7 @@ windows immediately; a deferred test closes them from its own later callback."
                (not (member :console (actions)))
                "a failure that is not authentication offers no setup")
               (setf (gtk:text-buffer-text buffer) "unsent draft"
-                    (desktop-composer-state-submission composer) pending)
+                    (desktop-conversation-composer-submission composer) pending)
               (desktop-projection-note-disconnected projection)
               (desktop-conversation-view--render conversation)
               (desktop-shell-tests--check
@@ -1740,12 +1750,12 @@ windows immediately; a deferred test closes them from its own later callback."
                "Reconnect adopts the fresh attachment")
               (desktop-shell-tests--check
                (and (equal "unsent draft" (gtk:text-buffer-text buffer))
-                    (equal pending (desktop-composer-state-submission composer)))
+                    (equal pending (desktop-conversation-composer-submission composer)))
                "Reconnect keeps the draft and the in-flight submission")
               (desktop-shell-tests--check
                (not (member :reconnect (actions)))
                "the fresh attachment clears the transport note")
-              (setf (desktop-composer-state-submission composer) nil)))))))
+              (setf (desktop-conversation-composer-submission composer) nil)))))))
     (test-assert (zerop submits) "recovery never resubmits chat input"))
   nil)
 
@@ -1784,7 +1794,7 @@ windows immediately; a deferred test closes them from its own later callback."
           (let* ((widget       (desktop-shell-widget shell))
                  (conversation (desktop-shell-conversation-view shell))
                  (projection   (desktop-conversation-view-projection conversation))
-                 (buffer       (desktop-conversation-view-composer-buffer conversation))
+                 (buffer       (desktop-conversation-composer-buffer (desktop-conversation-view-composer conversation)))
                  (retry        (desktop-shell-tests--recovery-button widget :retry-turn)))
             (labels ((drain ()
                        (desktop-main-loop-dispatcher-drain
@@ -1869,8 +1879,9 @@ windows immediately; a deferred test closes them from its own later callback."
                         (null (actions))
                         (eql 3 (length calls)))
                    "reconnect neither resubmits nor keeps a stale Retry"))
-                (desktop-conversation-view--set-attachment-state
-                 conversation (list :capture-id "capture-1" :pathname "/tmp/screen.png"))
+                (setf (desktop-conversation-composer-attachment
+                       (desktop-conversation-view-composer conversation))
+                      (list :capture-id "capture-1" :pathname "/tmp/screen.png"))
                 (let ((image-id (send "Look at this")))
                   (apply-event (desktop-shell-tests--aborted-turn
                                 "AUTOLITH::PROVIDER-RESULT-REJECTED" 7))
@@ -1878,7 +1889,7 @@ windows immediately; a deferred test closes them from its own later callback."
                   (desktop-shell-tests--check
                    (and (search "Look at this" (text))
                         (null (actions))
-                        (null (desktop-conversation-view-attachment conversation))
+                        (null (desktop-conversation-composer-attachment (desktop-conversation-view-composer conversation)))
                         (not (search "Retry sends" (text)))
                         (not (search "sentinel-7d2c" (text)))
                         (not (search "401" (text))))
@@ -1905,7 +1916,7 @@ windows immediately; a deferred test closes them from its own later callback."
           (let* ((widget       (desktop-shell-widget shell))
                  (conversation (desktop-shell-conversation-view shell))
                  (projection   (desktop-conversation-view-projection conversation))
-                 (buffer       (desktop-conversation-view-composer-buffer conversation)))
+                 (buffer       (desktop-conversation-composer-buffer (desktop-conversation-view-composer conversation))))
             (labels ((drain ()
                        (desktop-main-loop-dispatcher-drain
                         (desktop-conversation-view-dispatcher conversation)))
@@ -1919,13 +1930,13 @@ windows immediately; a deferred test closes them from its own later callback."
               (apply-event (desktop-shell-tests--finished (getf (first calls) :id) :failed 1))
               (apply-event '(:status :status :working :sequence 2))
               (setf (gtk:check-button-active-p
-                     (desktop-conversation-view-steer-toggle conversation))
+                     (desktop-conversation-composer-steer-toggle (desktop-conversation-view-composer conversation)))
                     t)
               (desktop-shell-tests--click
                (desktop-shell-tests--recovery-button widget :retry-turn))
               (drain)
               (desktop-shell-tests--check
-               (and (desktop-conversation-view-steer-p conversation)
+               (and (desktop-conversation-composer-steer-p (desktop-conversation-view-composer conversation))
                     (eql 2 (length calls))
                     (equal "Summarize the build log" (getf (first calls) :text))
                     (eq :queue (getf (first calls) :source)))
@@ -1955,8 +1966,9 @@ windows immediately; a deferred test closes them from its own later callback."
             (flet ((apply-event (event)
                      (desktop-projection-apply projection event)
                      (desktop-conversation-view--render conversation)))
-              (desktop-conversation-view--set-attachment-state
-               conversation (list :capture-id "capture-1" :pathname "/tmp/screen.png"))
+              (setf (desktop-conversation-composer-attachment
+                     (desktop-conversation-view-composer conversation))
+                    (list :capture-id "capture-1" :pathname "/tmp/screen.png"))
               (desktop-conversation-view-submit conversation)
               (desktop-main-loop-dispatcher-drain
                (desktop-conversation-view-dispatcher conversation))
@@ -1995,7 +2007,7 @@ windows immediately; a deferred test closes them from its own later callback."
           (let* ((widget       (desktop-shell-widget shell))
                  (conversation (desktop-shell-conversation-view shell))
                  (projection   (desktop-conversation-view-projection conversation))
-                 (buffer       (desktop-conversation-view-composer-buffer conversation)))
+                 (buffer       (desktop-conversation-composer-buffer (desktop-conversation-view-composer conversation))))
             (labels ((drain ()
                        (desktop-main-loop-dispatcher-drain
                         (desktop-conversation-view-dispatcher conversation)))
@@ -2146,8 +2158,9 @@ windows immediately; a deferred test closes them from its own later callback."
 
                      (chat-usable-p ()
                        (every #'gtk:widget-sensitive-p
-                              (list (desktop-conversation-view-composer conversation)
-                                    (desktop-conversation-view-send-button conversation)
+                              (list (desktop-conversation-composer-text
+                                     (desktop-conversation-view-composer conversation))
+                                    (desktop-conversation-composer-send-button (desktop-conversation-view-composer conversation))
                                     (desktop-conversation-view-new-chat-button
                                      conversation)))))
               (apply-event '(:status :status :working :sequence 1))
@@ -2349,7 +2362,7 @@ the allocated bounds rather than the narrower content width."
               (view       (desktop-conversation-view-widget conversation))
               (projection (desktop-conversation-view-projection conversation))
               (panel      (desktop-widget-find-by-name root "desktop-recovery"))
-              (composer   (desktop-conversation-view-composer-scroll conversation))
+              (composer   (desktop-conversation-composer-scroll (desktop-conversation-view-composer conversation)))
               (focus      (desktop-widget-find-by-name root "desktop-focus-chat"))
               (latest     (desktop-widget-find-by-name root "desktop-latest-button"))
               (watchers   nil))

@@ -211,7 +211,9 @@
               (gtk:widget-hexpand-p hint) t
               (gtk:event-controller-propagation-phase controller)
               gtk:+propagation-phase-capture+
-              (gtk:widget-tooltip-text (desktop-conversation-view-composer view))
+              (gtk:widget-tooltip-text
+               (desktop-conversation-composer-text
+                (desktop-conversation-view-composer view)))
               "Enter sends your message. Shift+Enter inserts a newline. Ctrl+L focuses this field.")
         (gtk:widget-add-css-class hint "dim-label")
         (gtk:box-append widget hint)
@@ -240,7 +242,8 @@
       (dolist
           (scroll
            (list (desktop-conversation-view-history-scroll view)
-                 (desktop-conversation-view-composer-scroll view)))
+                 (desktop-conversation-composer-scroll
+                  (desktop-conversation-view-composer view))))
         (setf (gtk:scrolled-window-policy scroll)
               (list gtk:+policy-type-never+
                     gtk:+policy-type-automatic+)))

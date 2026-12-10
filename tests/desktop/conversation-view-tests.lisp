@@ -46,6 +46,24 @@
       (test-assert (rest entry) (first entry)))
     nil))
 
+(-> desktop-conversation-tests--with-composer (function) null)
+(defun desktop-conversation-tests--with-composer (function)
+  "Run FUNCTION with a composer component created without a conversation view."
+  (let ((failure nil))
+    (setf *desktop-conversation-tests-checks* nil)
+    (let ((*desktop-application-smoke-test-observer*
+            (lambda (window)
+              (handler-case
+                  (funcall function (desktop-conversation-composer-create))
+                (error (condition)
+                  (setf failure condition)))
+              (gtk:window-close window))))
+      (desktop-application-run :smoke-test-p t))
+    (when failure (error failure))
+    (dolist (entry (nreverse *desktop-conversation-tests-checks*))
+      (test-assert (rest entry) (first entry)))
+    nil))
+
 (-> desktop-conversation-tests--record-submit (cons) function)
 (defun desktop-conversation-tests--record-submit (calls)
   "Return a desktop-subscription-submit replacement that records into CALLS' cell."
@@ -193,6 +211,134 @@
                    (first (desktop-conversation-tests--labels
                            widget "desktop-chat-paragraph")))))
     (and label (gtk:label-text label))))
+
+(-> test-desktop-composer-component () null)
+(defun test-desktop-composer-component ()
+  "A composer component owns its widgets and installed handlers without a view."
+  (let ((submits 0)
+        (captures 0)
+        (removes nil)
+        (steers nil)
+        (focuses 0))
+    (desktop-conversation-tests--with-composer
+     (lambda (composer)
+       (desktop-conversation-composer-set-handlers
+        composer
+        :submit-function (lambda () (incf submits))
+        :capture-function (lambda () (incf captures))
+        :remove-function (lambda (capture-id) (push capture-id removes))
+        :steer-function (lambda (active-p) (push active-p steers))
+        :focus-function (lambda () (incf focuses)))
+       (let ((text             (desktop-conversation-composer-text composer))
+             (buffer           (desktop-conversation-composer-buffer composer))
+             (scroll           (desktop-conversation-composer-scroll composer))
+             (send-button      (desktop-conversation-composer-send-button composer))
+             (capture-button   (desktop-conversation-composer-capture-button composer))
+             (remove-button    (desktop-conversation-composer-remove-attachment-button composer))
+             (steer-toggle     (desktop-conversation-composer-steer-toggle composer))
+             (attachment-widget (desktop-conversation-composer-attachment-widget composer))
+             (preview          (desktop-conversation-composer-attachment-preview composer))
+             (attachment-label (desktop-conversation-composer-attachment-label composer))
+             (composer-widget  (desktop-conversation-composer-composer-widget composer))
+             (help-widget      (desktop-conversation-composer-help-widget composer))
+             (key-controller   (desktop-conversation-composer-key-controller composer))
+             (focus-controller (desktop-conversation-composer-focus-controller composer)))
+         (desktop-conversation-tests--check
+          (and text buffer scroll send-button capture-button remove-button
+               steer-toggle attachment-widget preview attachment-label
+               composer-widget help-widget key-controller focus-controller)
+          "the component directly owns every composer widget")
+         (desktop-conversation-tests--check
+          (and (not (desktop-conversation-composer-capture-pending-p composer))
+               (null (desktop-conversation-composer-submission composer)))
+          "a new component has no pending capture or submission")
+         (setf (gtk:text-buffer-text buffer) "hello")
+         (desktop-conversation-tests--check
+          (desktop-conversation-tests--emit-key
+           key-controller :key-value +desktop-key-return+ :key-code 0 :state 0)
+          "Enter is consumed by the component key controller")
+         (desktop-conversation-tests--check
+          (eql 1 submits)
+          "Enter invokes only the submit handler")
+         (desktop-conversation-tests--check
+          (and (zerop captures) (null removes) (null steers) (zerop focuses))
+          "Enter invokes no other installed handler")
+         (setf (gtk:text-buffer-text buffer) "hi")
+         (desktop-conversation-tests--check
+          (desktop-conversation-tests--emit-key
+           key-controller :key-value +desktop-key-return+ :key-code 0
+           :state +desktop-shift-mask+)
+          "Shift+Enter is consumed by the component key controller")
+         (desktop-conversation-tests--check
+          (equal (format nil "hi~%") (gtk:text-buffer-text buffer))
+          "Shift+Enter inserts one newline")
+         (desktop-conversation-tests--check
+          (eql 1 submits)
+          "Shift+Enter submits nothing")
+         (desktop-conversation-tests--click send-button)
+         (desktop-conversation-tests--check
+          (eql 2 submits)
+          "Send invokes only the submit handler")
+         (desktop-conversation-tests--check
+          (and (zerop captures) (null removes) (null steers) (zerop focuses))
+          "Send invokes no other installed handler")
+         (setf (gtk:check-button-active-p steer-toggle) t)
+         (desktop-conversation-tests--check
+          (equal '(t) steers)
+          "Steer reports its active boolean")
+         (setf (gtk:check-button-active-p steer-toggle) nil)
+         (desktop-conversation-tests--check
+          (equal '(nil t) steers)
+          "Steer reports its cleared boolean")
+         (let ((fixture (list :capture-id "fixture" :pathname "fixture.png")))
+           (desktop-conversation-composer-set-attachment composer fixture nil)
+           (desktop-conversation-tests--check
+            (equal fixture (desktop-conversation-composer-attachment composer))
+            "Set attachment records the synthetic capture")
+           (desktop-conversation-tests--check
+            (gtk:widget-visible-p attachment-widget)
+            "Set attachment shows the preview")
+           (desktop-conversation-tests--check
+            (search "fixture.png" (gtk:label-text attachment-label))
+            "Set attachment names the captured file")
+           (desktop-conversation-tests--check
+            (not (gtk:widget-sensitive-p capture-button))
+            "Set attachment disables Capture")
+           (desktop-conversation-tests--click remove-button)
+           (desktop-conversation-tests--check
+            (equal '("fixture") removes)
+            "Remove invokes the remove handler once with the capture id"))
+         (desktop-conversation-composer-clear-attachment composer)
+         (desktop-conversation-tests--check
+          (not (gtk:widget-visible-p attachment-widget))
+          "Clear attachment hides the preview")
+         (desktop-conversation-tests--check
+          (equal "" (gtk:label-text attachment-label))
+          "Clear attachment empties the file label")
+         (desktop-conversation-tests--check
+          (null (gtk:picture-paintable preview))
+          "Clear attachment empties the preview paintable")
+         (desktop-conversation-tests--check
+          (and (gtk:widget-sensitive-p capture-button)
+               (gtk:widget-sensitive-p remove-button))
+          "Clear attachment restores Capture and Remove sensitivity")
+         (desktop-conversation-tests--check
+          (equal "Enter sends · Shift+Enter newline · Ctrl+L message"
+                 (gtk:label-text help-widget))
+          "The component help names the exact discoverable keys")
+         (desktop-conversation-tests--check
+          (desktop-conversation-tests--emit-key
+           focus-controller :key-value #x6c :key-code 0
+           :state gdk:+modifier-type-control-mask+)
+          "Ctrl+L is consumed by the component focus controller")
+         (desktop-conversation-tests--check
+          (eql 1 focuses)
+          "Ctrl+L invokes only the focus handler")
+         (desktop-conversation-tests--check
+          (and (eql 2 submits) (zerop captures)
+               (equal '("fixture") removes) (equal '(nil t) steers))
+          "Ctrl+L leaves every other handler alone"))))
+    nil))
 
 (-> test-desktop-chat-follow-manual-scroll () null)
 (defun test-desktop-chat-follow-manual-scroll ()
@@ -554,10 +700,10 @@
        (desktop-conversation-tests--with-view
         subscription
         (lambda (view)
-          (let ((buffer (desktop-conversation-view-composer-buffer view)))
+          (let ((buffer (desktop-conversation-composer-buffer (desktop-conversation-view-composer view))))
             (setf (gtk:text-buffer-text buffer) "  hello  ")
-            (desktop-conversation-tests--check (desktop-conversation-view--composer-key-pressed
-                                                view +desktop-key-return+ 0)
+            (desktop-conversation-tests--check (desktop-conversation-composer-key-pressed
+                                                (desktop-conversation-view-composer view) +desktop-key-return+ 0)
                          "Enter is handled by the composer")
             (desktop-conversation-tests--check (eql 1 (length (first calls)))
                          "Enter sends exactly one submission")
@@ -573,8 +719,8 @@
             (desktop-conversation-tests--check (equal "" (gtk:text-buffer-text buffer))
                          "an admitted draft leaves the composer")
             (setf (gtk:text-buffer-text buffer) "hi")
-            (desktop-conversation-tests--check (desktop-conversation-view--composer-key-pressed
-                                                view +desktop-key-return+ +desktop-shift-mask+)
+            (desktop-conversation-tests--check (desktop-conversation-composer-key-pressed
+                                                (desktop-conversation-view-composer view) +desktop-key-return+ +desktop-shift-mask+)
                          "Shift+Enter is handled by the composer")
             (desktop-conversation-tests--check (eql 1 (length (first calls)))
                          "Shift+Enter sends nothing")
@@ -601,10 +747,10 @@
         subscription
         (lambda (view)
           (setf (gtk:text-buffer-text
-                 (desktop-conversation-view-composer-buffer view))
+                 (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
                 "  from send  ")
           (desktop-conversation-tests--click
-           (desktop-conversation-view-send-button view))
+           (desktop-conversation-composer-send-button (desktop-conversation-view-composer view)))
           (desktop-conversation-tests--check
            (eql 1 (length (first calls)))
            "Send submits exactly one message")
@@ -621,7 +767,7 @@
            (desktop-conversation-view-dispatcher view))
           (desktop-conversation-tests--check
            (equal "" (gtk:text-buffer-text
-                      (desktop-conversation-view-composer-buffer view)))
+                      (desktop-conversation-composer-buffer (desktop-conversation-view-composer view))))
            "Send clears the draft after admission"))))))
   nil)
 
@@ -662,9 +808,9 @@
        (desktop-conversation-tests--with-view
         subscription
         (lambda (view)
-          (let ((buffer     (desktop-conversation-view-composer-buffer view))
+          (let ((buffer     (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
                 (projection (desktop-subscription-projection subscription)))
-            (setf (desktop-conversation-view-steer-p view) t)
+            (setf (desktop-conversation-composer-steer-p (desktop-conversation-view-composer view)) t)
             (setf (gtk:text-buffer-text buffer) "idle")
             (desktop-conversation-view-submit view)
             (desktop-main-loop-dispatcher-drain
@@ -674,14 +820,14 @@
             (desktop-conversation-tests--check (desktop-projection-apply
                                                 projection (list :text :delta "thinking" :sequence 1))
                          "the projection becomes busy")
-            (setf (desktop-conversation-view-steer-p view) nil)
+            (setf (desktop-conversation-composer-steer-p (desktop-conversation-view-composer view)) nil)
             (setf (gtk:text-buffer-text buffer) "queued")
             (desktop-conversation-view-submit view)
             (desktop-main-loop-dispatcher-drain
              (desktop-conversation-view-dispatcher view))
             (desktop-conversation-tests--check (eq :queue (getf (first (first calls)) :source))
                          "a busy agent queues by default")
-            (setf (desktop-conversation-view-steer-p view) t)
+            (setf (desktop-conversation-composer-steer-p (desktop-conversation-view-composer view)) t)
             (setf (gtk:text-buffer-text buffer) "steered")
             (desktop-conversation-view-submit view)
             (desktop-main-loop-dispatcher-drain
@@ -710,7 +856,7 @@
        (desktop-conversation-tests--with-view
         subscription
         (lambda (view)
-          (let ((buffer (desktop-conversation-view-composer-buffer view)))
+          (let ((buffer (desktop-conversation-composer-buffer (desktop-conversation-view-composer view))))
             (setf (gtk:text-buffer-text buffer) draft)
             (let ((before identifiers))
               (desktop-conversation-tests--check
@@ -881,10 +1027,11 @@
           (setf (desktop-conversation-view-worker-function view)
                 (lambda (function) (push function tasks)))
           (setf (gtk:text-buffer-text
-                 (desktop-conversation-view-composer-buffer view))
+                 (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
                 "network")
-          (desktop-conversation-tests--check (desktop-conversation-view--composer-key-pressed
-                                              view +desktop-key-return+ 0)
+          (desktop-conversation-tests--check (desktop-conversation-composer-key-pressed
+                                              (desktop-conversation-view-composer view)
+                                              +desktop-key-return+ 0)
                        "Enter is handled")
           (desktop-conversation-tests--check (null (first calls))
                        "the GTK callback performs no network call")
@@ -1060,8 +1207,8 @@
        (desktop-conversation-tests--with-view
         subscription
         (lambda (view)
-          (let ((controller (desktop-conversation-view-key-controller view))
-                (buffer     (desktop-conversation-view-composer-buffer view)))
+          (let ((controller (desktop-conversation-composer-key-controller (desktop-conversation-view-composer view)))
+                (buffer     (desktop-conversation-composer-buffer (desktop-conversation-view-composer view))))
             (desktop-conversation-tests--check
              (eql gtk:+propagation-phase-capture+
                   (gtk:event-controller-propagation-phase controller))
@@ -1410,11 +1557,12 @@
                     "the history list is present")
        (desktop-conversation-tests--check (equal "desktop-composer"
                                            (gtk:widget-name
-                                            (desktop-conversation-view-composer view)))
+                                            (desktop-conversation-composer-text
+                                             (desktop-conversation-view-composer view))))
                     "the composer is present")
        (desktop-conversation-tests--check (equal "desktop-send"
                                            (gtk:widget-name
-                                            (desktop-conversation-view-send-button view)))
+                                            (desktop-conversation-composer-send-button (desktop-conversation-view-composer view))))
                     "the Send control is present")
        (desktop-conversation-tests--check (equal "desktop-channels-toggle"
                                            (gtk:widget-name
@@ -1599,7 +1747,7 @@ two") (:bullets ("item")))
        (let* ((projection (desktop-conversation-view-projection view))
               (history    (desktop-conversation-view-history-list view))
               (adjustment (desktop-conversation-tests--adjustment view))
-              (buffer     (desktop-conversation-view-composer-buffer view))
+              (buffer     (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
               (button     (desktop-conversation-tests--install-latest-button view))
               (first-row  (gtk:list-box-get-row-at-index history 0))
               (second-row (gtk:list-box-get-row-at-index history 1)))
@@ -1713,7 +1861,7 @@ unfinished" :sequence 4))
        (let* ((projection (desktop-conversation-view-projection view))
               (history    (desktop-conversation-view-history-list view))
               (adjustment (desktop-conversation-tests--adjustment view))
-              (buffer     (desktop-conversation-view-composer-buffer view))
+              (buffer     (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
               (first-row  (gtk:list-box-get-row-at-index history 0))
               (second-row (gtk:list-box-get-row-at-index history 1)))
          (setf (gtk:adjustment-page-size adjustment) 100.0d0
@@ -2246,7 +2394,7 @@ unfinished" :sequence 4))
      (lambda (view)
        (let* ((history    (desktop-conversation-view-history-list view))
               (adjustment (desktop-conversation-tests--adjustment view))
-              (buffer     (desktop-conversation-view-composer-buffer view))
+              (buffer     (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
               (first-row  (gtk:list-box-get-row-at-index history 0)))
          (setf (gtk:adjustment-page-size adjustment) 100.0d0
                (gtk:adjustment-upper adjustment) 400.0d0
