@@ -57,6 +57,7 @@
     test-desktop-composer-enter-submits
     test-desktop-composer-send-button
     test-desktop-composer-busy-submission
+    test-desktop-conversation-submission-source
     test-desktop-composer-disconnected-draft
     test-desktop-composer-new-chat
     test-desktop-new-chat-never-starts-world

@@ -1172,6 +1172,21 @@
                          "a busy agent steers only on an explicit choice"))))))
    nil))
 
+(-> test-desktop-conversation-submission-source () null)
+(defun test-desktop-conversation-submission-source ()
+  "Submission source is pure idle/busy and steering policy."
+  (test-assert (eq :prompt (desktop-conversation-submission-source '(:turn-active-p nil) nil))
+               "idle without steering submits a prompt")
+  (test-assert (eq :prompt (desktop-conversation-submission-source '(:turn-active-p nil) t))
+               "idle ignores steering")
+  (test-assert (eq :queue (desktop-conversation-submission-source '(:turn-active-p t) nil))
+               "busy without steering queues")
+  (test-assert (eq :steering (desktop-conversation-submission-source '(:turn-active-p t) t))
+               "busy with steering steers")
+  (test-assert (eq :queue (desktop-conversation-submission-source '(:status :working) nil))
+               "working status without steering queues")
+  nil)
+
 (-> test-desktop-composer-disconnected-draft () null)
 (defun test-desktop-composer-disconnected-draft ()
   "A disconnected submit keeps the exact draft and creates no identifier."

@@ -701,6 +701,7 @@
                             (:file "src/desktop/conversation-composer")
                             (:file "src/desktop/conversation-history")
                             (:file "src/desktop/conversation-view")
+                            (:file "src/desktop/conversation-intents")
                             (:file "src/desktop/mutation-view")
                             (:file "src/desktop/operations-view")
                             (:file "src/desktop/shell-layout")
