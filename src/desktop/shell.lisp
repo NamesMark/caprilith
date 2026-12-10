@@ -147,53 +147,6 @@
         (gtk:box-append header toggle))))
   nil)
 
-(-> desktop-shell--install-chat-feedback (desktop-shell) null)
-(defun desktop-shell--install-chat-feedback (shell)
-  "Install coalesced scroll feedback and activity indication."
-  (let* ((widget (desktop-shell-widget shell))
-         (view   (desktop-shell-conversation-view shell)))
-    (when (and view
-               (not (desktop-widget-find-by-name widget "desktop-chat-spinner")))
-      (let* ((spinner   (gtk:make-spinner))
-             (adjustment
-               (gtk:scrolled-window-vadjustment
-                (desktop-conversation-view-history-scroll view)))
-             (handler   nil)
-             (pending-p nil))
-        (setf (gtk:widget-name spinner) "desktop-chat-spinner"
-              (gtk:widget-size-request spinner) '(16 16)
-              (gtk:widget-valign spinner) gtk:+align-center+
-              (gtk:widget-tooltip-text spinner) "Agent activity"
-              (gtk:widget-visible-p spinner) nil)
-        (gtk:box-prepend (desktop-conversation-view-navigation view) spinner)
-        (setf handler
-              (gtk:connect adjustment "value-changed"
-                           (lambda (changed)
-                             (declare (ignore changed))
-                             (unless pending-p
-                               (setf pending-p t)
-                               (desktop-conversation-view--post-main
-                                view
-                                (lambda ()
-                                  (setf pending-p nil)
-                                  (desktop-chat-feedback-update
-                                   view)))))))
-        (gtk:connect widget "unrealize"
-                     (lambda (closed)
-                       (declare (ignore closed))
-                       (when (gobject:signal-handler-is-connected adjustment
-                                                                 handler)
-                         (gobject:signal-handler-disconnect adjustment handler))
-                       (remhash view *desktop-chat-unread*)))
-        (let ((latest
-                (desktop-widget-find-by-name widget "desktop-latest-button")))
-          (when latest
-            (gtk:connect latest "clicked"
-                         (lambda (button)
-                           (declare (ignore button))
-                           (desktop-chat-feedback-update view)))))))
-   nil))
-
 (-> desktop-shell--install-composer-help (desktop-shell) null)
 (defun desktop-shell--install-composer-help (shell)
   "Add discoverable composer keys and a capture-phase Ctrl+L focus shortcut once."
@@ -231,7 +184,7 @@
 
 (-> desktop-shell--improve-chat (desktop-shell) null)
 (defun desktop-shell--improve-chat (shell)
-  "Constrain chat horizontally and install Latest and Focus chat controls once."
+  "Constrain chat horizontally and install the Focus chat control once."
   (let* ((widget (desktop-shell-widget shell))
          (view   (desktop-shell-conversation-view shell))
          (header
@@ -241,25 +194,13 @@
     (when view
       (dolist
           (scroll
-           (list (desktop-conversation-view-history-scroll view)
+           (list (desktop-chat-history-scroll
+                  (desktop-conversation-view-history view))
                  (desktop-conversation-composer-scroll
                   (desktop-conversation-view-composer view))))
         (setf (gtk:scrolled-window-policy scroll)
               (list gtk:+policy-type-never+
                     gtk:+policy-type-automatic+)))
-      (unless (desktop-widget-find-by-name widget "desktop-latest-button")
-        (let ((latest (gtk:make-button :label "Latest")))
-          (setf (gtk:widget-name latest) "desktop-latest-button"
-                (gtk:widget-tooltip-text latest)
-                "Jump to the newest messages"
-                (gtk:widget-valign latest) gtk:+align-center+)
-          (gtk:connect latest "clicked"
-                       (lambda (button)
-                         (declare (ignore button))
-                         (desktop-conversation-view--scroll-history-to-end
-                          view :force t)))
-          (gtk:box-append (desktop-conversation-view-navigation view)
-                          latest)))
       (when (and header
                  (not (desktop-widget-find-by-name
                        widget "desktop-focus-chat")))
@@ -270,7 +211,6 @@
                 (gtk:widget-valign focus) gtk:+align-center+)
           (gtk:box-append header focus))))
     nil
-    (desktop-shell--install-chat-feedback shell)
     (desktop-shell--install-composer-help shell)))
 
 (-> desktop-shell--install-capabilities (desktop-shell) null)

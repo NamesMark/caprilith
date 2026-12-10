@@ -156,8 +156,7 @@ Pending work stays scheduled and is scheduled again outside the lock."
   channels-toggle
   channel-panel
   channel-list
-  history-list
-  history-scroll
+  history
   approval-slot
   composer
   new-chat-button
@@ -166,7 +165,7 @@ Pending work stays scheduled and is scheduled again outside the lock."
   operations-view
   (channel-ids nil)
   (last-conversations :unset)
-  (scroll-handler nil)
+  (history-change-pending-p nil)
   (last-approval-id :unset)
   (history-rows nil)
   context-label
@@ -198,6 +197,20 @@ Pending work stays scheduled and is scheduled again outside the lock."
   "Run FUNCTION on the GTK main loop in FIFO order."
   (desktop-main-loop-dispatcher-post
    (desktop-conversation-view-dispatcher view) function))
+
+(-> desktop-conversation-view--note-history-change (desktop-conversation-view) null)
+(defun desktop-conversation-view--note-history-change (view)
+  "Coalesce one idle turn of history movement into one feedback refresh."
+  (unless (desktop-conversation-view-history-change-pending-p view)
+    (setf (desktop-conversation-view-history-change-pending-p view) t)
+    (desktop-conversation-view--post-main
+     view
+     (lambda ()
+       (setf (desktop-conversation-view-history-change-pending-p view) nil)
+       (let ((history (desktop-conversation-view-history view)))
+         (when (desktop-chat-history-attached-p history)
+           (desktop-chat-history-update-feedback history))))))
+  nil)
 
 (-> desktop-conversation-view--post-worker (desktop-conversation-view function) null)
 (defun desktop-conversation-view--post-worker (view function)
@@ -688,141 +701,6 @@ A pending action stays visible but cannot be repeated."
                              (not (null (member action (getf note :actions))))
                              (gtk:widget-sensitive-p button)
                              (not (member action pending))))))))
-
-(-> desktop-conversation-view--history-at-end-p (desktop-conversation-view) boolean)
-(defun desktop-conversation-view--history-at-end-p (view)
-  "Return whether VIEW's history has no unread content below the viewport."
-  (let* ((scroll     (desktop-conversation-view-history-scroll view))
-         (adjustment (gtk:scrolled-window-vadjustment scroll)))
-    (if (null adjustment)
-        t
-        (let ((value (gtk:adjustment-value adjustment))
-              (end   (max 0 (- (gtk:adjustment-upper adjustment)
-                               (gtk:adjustment-page-size adjustment)))))
-          (>= value (- end 1.0d0))))))
-
-(defstruct desktop-chat-follow
-  "Per-view scroll intent, independent of temporary layout geometry."
-  adjustment
-  widget
-  changed-handler
-  value-handler
-  close-handler
-  (following-p t)
-  (updating-p nil))
-
-(defvar *desktop-chat-follow-states*
-  (make-hash-table :test #'eq)
-  "Scroll intent and signal ownership for each live conversation view.")
-
-(defvar *desktop-chat-unread*
-  (make-hash-table :test #'eq)
-  "Views with unread message updates while automatic following is paused.")
-
-(-> desktop-chat-follow--push-end (desktop-chat-follow) null)
-(defun desktop-chat-follow--push-end (state)
-  "Move STATE to the current end without interpreting the move as user input."
-  (let ((adjustment (desktop-chat-follow-adjustment state)))
-    (setf (desktop-chat-follow-updating-p state) t)
-    (unwind-protect
-         (setf (gtk:adjustment-value adjustment)
-               (coerce
-                (max 0
-                     (- (gtk:adjustment-upper adjustment)
-                        (gtk:adjustment-page-size adjustment)))
-                'double-float))
-      (setf (desktop-chat-follow-updating-p state) nil)))
-  nil)
-
-(-> desktop-chat-follow-install (desktop-conversation-view) desktop-chat-follow)
-(defun desktop-chat-follow-install (view)
-  "Track manual scrolling and follow every geometry change until the reader moves up."
-  (or (gethash view *desktop-chat-follow-states*)
-      (progn
-        (desktop-conversation-view--disconnect-scroll-handler view)
-        (let* ((adjustment
-                 (gtk:scrolled-window-vadjustment
-                  (desktop-conversation-view-history-scroll view)))
-               (widget (desktop-conversation-view-widget view))
-               (state
-                 (make-desktop-chat-follow :adjustment adjustment :widget widget)))
-          (setf (gethash view *desktop-chat-follow-states*) state)
-          (setf (desktop-chat-follow-changed-handler state)
-                (gtk:connect adjustment "changed"
-                             (lambda (changed)
-                               (declare (ignore changed))
-                               (when (desktop-chat-follow-following-p state)
-                                 (desktop-chat-follow--push-end state)))))
-          (setf (desktop-chat-follow-value-handler state)
-                (gtk:connect adjustment "value-changed"
-                             (lambda (changed)
-                               (unless (desktop-chat-follow-updating-p state)
-                                 (setf (desktop-chat-follow-following-p state)
-                                       (>= (gtk:adjustment-value changed)
-                                           (-
-                                            (max 0
-                                                 (-
-                                                  (gtk:adjustment-upper changed)
-                                                  (gtk:adjustment-page-size changed)))
-                                            1.0d0)))))))
-          (when widget
-            (setf (desktop-chat-follow-close-handler state)
-                  (gtk:connect widget "unrealize"
-                               (lambda (closed)
-                                 (declare (ignore closed))
-                                 (desktop-conversation-view--disconnect-scroll-handler
-                                  view)))))
-          state))))
-
-(-> desktop-conversation-view--scroll-history-to-end
-    (desktop-conversation-view &key (:force boolean)) null)
-(defun desktop-conversation-view--scroll-history-to-end (view &key force)
-  "Follow all subsequent geometry changes, unless the reader scrolls away."
-  (let ((state (desktop-chat-follow-install view)))
-    (when (or force (desktop-chat-follow-following-p state))
-      (setf (desktop-chat-follow-following-p state) t)
-      (desktop-chat-follow--push-end state)))
-  nil)
-
-(-> desktop-chat-following-p (desktop-conversation-view) boolean)
-(defun desktop-chat-following-p (view)
-  "Return whether VIEW follows the latest content, including a fresh view."
-  (let ((state (gethash view *desktop-chat-follow-states*)))
-    (if state
-        (not (null (desktop-chat-follow-following-p state)))
-        t)))
-
-(-> desktop-conversation-view--disconnect-scroll-handler (desktop-conversation-view) null)
-(defun desktop-conversation-view--disconnect-scroll-handler (view)
-  "Release all owned scroll signals before switching or closing VIEW."
-  (block desktop-conversation-view--disconnect-scroll-handler
-    (let ((state (gethash view *desktop-chat-follow-states*)))
-      (when state
-        (let ((adjustment (desktop-chat-follow-adjustment state)))
-          (dolist
-              (handler
-               (list (desktop-chat-follow-changed-handler state)
-                     (desktop-chat-follow-value-handler state)))
-            (when
-                (and handler
-                     (gobject:signal-handler-is-connected adjustment handler))
-              (gobject:signal-handler-disconnect adjustment handler))))
-        (let ((widget  (desktop-chat-follow-widget state))
-              (handler (desktop-chat-follow-close-handler state)))
-          (when
-              (and widget handler
-                   (gobject:signal-handler-is-connected widget handler))
-            (gobject:signal-handler-disconnect widget handler)))
-        (remhash view *desktop-chat-follow-states*)))
-    (let* ((scroll     (desktop-conversation-view-history-scroll view))
-           (adjustment (gtk:scrolled-window-vadjustment scroll))
-           (handler    (desktop-conversation-view-scroll-handler view)))
-      (when
-          (and adjustment handler
-               (gobject:signal-handler-is-connected adjustment handler))
-        (gobject:signal-handler-disconnect adjustment handler))
-      (setf (desktop-conversation-view-scroll-handler view) nil))
-    (progn (remhash view *desktop-chat-unread*) nil)))
 
 (defstruct (desktop-chat-history-row
             (:constructor desktop-chat-history-row-create (key entry widget row update)))
@@ -1343,7 +1221,8 @@ survive, and nothing already sent or queued is sent again."
 A row that only changed place is detached and inserted again, never rebuilt, so
 its widgets keep their identity, focus and expansion. Return whether any row was
 added, moved, updated or removed."
-  (let* ((history  (desktop-conversation-view-history-list view))
+  (let* ((history  (desktop-chat-history-list
+                    (desktop-conversation-view-history view)))
          (previous (desktop-conversation-view-history-rows view))
          (keys     (mapcar #'desktop-conversation-view--entry-key entries))
          (kept     (remove-if-not
@@ -1406,10 +1285,10 @@ added, moved, updated or removed."
   "Reconcile message and activity rows and track unread updates."
   (when (desktop-conversation-view--reconcile-rows
          view (desktop-conversation-view--display-items view state))
-    (unless (desktop-chat-following-p view)
-      (setf (gethash view *desktop-chat-unread*) t))
-    (desktop-conversation-view--scroll-history-to-end view :force scroll-p)
-    (desktop-chat-feedback-update view))
+    (let ((history (desktop-conversation-view-history view)))
+      (desktop-chat-history-note-update history)
+      (desktop-chat-history-scroll-to-end history :force scroll-p)
+      (desktop-chat-history-update-feedback history)))
   nil)
 
 (-> desktop-chat-activity (list) keyword)
@@ -1431,46 +1310,11 @@ added, moved, updated or removed."
         (t
          :ready)))
 
-(-> desktop-chat-feedback-update (desktop-conversation-view) null)
-(defun desktop-chat-feedback-update (view)
-  "Update Latest without moving the viewport or consuming unread content."
-  (let* ((widget      (desktop-conversation-view-widget view))
-         (button
-           (and widget
-                (desktop-widget-find-by-name widget "desktop-latest-button")))
-         (following-p (desktop-chat-following-p view)))
-    (when following-p (remhash view *desktop-chat-unread*))
-    (when button
-      (let* ((unread-p (not (null (gethash view *desktop-chat-unread*))))
-             (label
-               (if unread-p
-                   "New messages"
-                   "Latest")))
-        (setf (gtk:button-label (desktop-widget-as button "Button")) label
-              (gtk:widget-sensitive-p button) (not following-p)
-              (gtk:widget-tooltip-text button)
-              (if following-p
-                  "Showing the newest messages"
-                  "Jump to the newest messages"))
-        (if unread-p
-            (gtk:widget-add-css-class button "suggested-action")
-            (gtk:widget-remove-css-class button "suggested-action")))))
-  nil)
-
 (-> desktop-conversation-view--render-status (desktop-conversation-view list) null)
 (defun desktop-conversation-view--render-status (view state)
   "Show readable activity and unread feedback instead of transport event names."
   (let* ((activity (desktop-chat-activity state))
-         (widget   (desktop-conversation-view-widget view))
-         (spinner
-           (and widget
-                (desktop-widget-as
-                 (desktop-widget-find-by-name widget "desktop-chat-spinner")
-                 "Spinner")))
-         (running-p
-           (not
-            (null
-             (member activity '(:connecting :working :replying :stopping))))))
+         (history  (desktop-conversation-view-history view)))
     (desktop-conversation-view--set-status view
                                            (case activity
                                              (:offline
@@ -1487,16 +1331,9 @@ added, moved, updated or removed."
                                               "Working...")
                                              (otherwise
                                               "Ready")))
-    (when spinner
-      (setf (gtk:widget-visible-p spinner) running-p)
-      (if running-p
-          (gtk:spinner-start spinner)
-          (gtk:spinner-stop spinner)))
-    (when
-        (and (not (desktop-chat-following-p view))
-             (plusp (length (getf state :streaming-text))))
-      (setf (gethash view *desktop-chat-unread*) t))
-    (desktop-chat-feedback-update view))
+    (desktop-chat-history-set-activity history activity)
+    (when (plusp (length (getf state :streaming-text)))
+      (desktop-chat-history-note-update history :streaming-p t)))
   nil)
 
 (-> desktop-conversation-view-set-avatar (desktop-conversation-view t) null)
@@ -1532,7 +1369,8 @@ reachable while jobs and settings remain on the activity page."
   (when (desktop-conversation-view-widget view)
     (let ((state (desktop-projection-state
                   (desktop-conversation-view-projection view))))
-      (let* ((at-end-p    (desktop-conversation-view--history-at-end-p view))
+      (let* ((at-end-p    (desktop-chat-history-following-p
+                           (desktop-conversation-view-history view)))
              (approval    (getf state :pending-approval))
              (approval-id (getf approval :id))
              (new-approval-p
@@ -1555,7 +1393,8 @@ reachable while jobs and settings remain on the activity page."
           (when operations
             (desktop-operations-view--render operations)))
         (when new-approval-p
-          (desktop-conversation-view--scroll-history-to-end view :force t)))
+          (desktop-chat-history-scroll-to-end
+           (desktop-conversation-view-history view) :force t)))
       (desktop-conversation-view--render-status view state)))
   nil)
 
@@ -1866,13 +1705,13 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
 (-> desktop-conversation-view--adopt (desktop-conversation-view desktop-subscription) null)
 (defun desktop-conversation-view--adopt (view subscription)
   "Make SUBSCRIPTION and its fresh projection current in VIEW."
-  (desktop-conversation-view--disconnect-scroll-handler view)
+  (desktop-chat-history-reset (desktop-conversation-view-history view))
   (setf (desktop-conversation-view-subscription view) subscription
         (desktop-conversation-view-projection view)
         (desktop-subscription-projection subscription)
         (desktop-conversation-view-last-conversations view) :unset
         (desktop-conversation-view-last-approval-id view) :unset
-        (desktop-conversation-view-scroll-handler view) nil
+        (desktop-conversation-view-history-change-pending-p view) nil
         (desktop-conversation-view-history-rows view) nil
         (desktop-conversation-view-job-actions view) nil
         (desktop-conversation-view-refresh-signatures view) nil
@@ -1881,7 +1720,8 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
         (desktop-conversation-view-submission-history view) nil
         (desktop-conversation-view-recovery-pending view) nil
         (desktop-conversation-view-progress view) nil)
-  (gtk:list-box-remove-all (desktop-conversation-view-history-list view))
+  (gtk:list-box-remove-all
+   (desktop-chat-history-list (desktop-conversation-view-history view)))
   (let ((operations (desktop-conversation-view-operations-view view)))
     (when operations
       (desktop-operations-view-rebind operations subscription)))
@@ -1990,10 +1830,7 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
          (channel-panel    (gtk:make-scrolled-window))
          (main             (gtk:make-box :orientation gtk:+orientation-vertical+
                                          :spacing     6))
-         (history-list     (gtk:make-list-box))
-         (history-content  (gtk:make-box :orientation gtk:+orientation-vertical+
-                                         :spacing     0))
-         (history-scroll   (gtk:make-scrolled-window))
+         (history          (desktop-chat-history-create))
          (approval-slot    (gtk:make-box :orientation gtk:+orientation-vertical+
                                          :spacing     4))
          (composer         (desktop-conversation-composer-create))
@@ -2004,8 +1841,6 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
           (gtk:widget-name channels-toggle) "desktop-channels-toggle"
           (gtk:widget-name channel-panel) "desktop-channel-panel"
           (gtk:widget-name channel-list) "desktop-channel-list"
-          (gtk:widget-name history-list) "desktop-history-list"
-          (gtk:widget-name history-scroll) "desktop-history-scroll"
           (gtk:widget-name approval-slot) "desktop-approval-slot"
           (gtk:widget-name new-chat) "desktop-new-chat"
           (gtk:widget-name status) "desktop-status"
@@ -2026,8 +1861,6 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
           (gtk:widget-visible-p channel-panel) nil
           (gtk:widget-hexpand-p main) t
           (gtk:widget-vexpand-p main) t
-          (gtk:widget-vexpand-p history-scroll) t
-          (gtk:widget-hexpand-p history-scroll) t
           (gtk:label-ellipsize status)
           gtk:+inscription-overflow-ellipsize-end+
           (gtk:label-max-width-chars status) 28
@@ -2035,20 +1868,22 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
           (gtk:widget-halign status) gtk:+align-end+
           (gtk:list-box-activate-on-single-click-p channel-list) t
           (gtk:scrolled-window-child channel-panel) channel-list
-          (gtk:scrolled-window-child history-scroll) history-content
-          (gtk:scrolled-window-min-content-height history-scroll) 0
+          (gtk:scrolled-window-min-content-height
+           (desktop-chat-history-scroll history))
+          0
           (gtk:widget-margin-start view-widget) 8
           (gtk:widget-margin-end view-widget) 8
           (gtk:widget-margin-top view-widget) 2
           (gtk:widget-margin-bottom view-widget) 2)
+    (gtk:box-prepend navigation (desktop-chat-history-spinner history))
     (gtk:box-append navigation channels-toggle)
     (gtk:box-append navigation new-chat)
     (gtk:box-append navigation status)
     (gtk:box-append navigation
                     (desktop-conversation-composer-steer-toggle composer))
-    (gtk:box-append history-content history-list)
-    (gtk:box-append history-content approval-slot)
-    (gtk:box-append main history-scroll)
+    (gtk:box-append navigation (desktop-chat-history-latest-button history))
+    (gtk:box-append (desktop-chat-history-content history) approval-slot)
+    (gtk:box-append main (desktop-chat-history-scroll history))
     (gtk:box-append main
                     (desktop-conversation-composer-attachment-widget composer))
     (gtk:widget-add-css-class context-label "dim-label")
@@ -2072,8 +1907,7 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
                  :channels-toggle          channels-toggle
                  :channel-panel            channel-panel
                  :channel-list             channel-list
-                 :history-list             history-list
-                 :history-scroll           history-scroll
+                 :history                  history
                  :approval-slot            approval-slot
                  :composer                 composer
                  :new-chat-button          new-chat
@@ -2149,6 +1983,10 @@ outcome, so repeated Enter presses and Capture clicks are ignored."
                    (lambda (button)
                      (declare (ignore button))
                      (desktop-conversation-view-new-chat view)))
+      (desktop-chat-history-set-change-handler
+       history
+       (lambda () (desktop-conversation-view--note-history-change view)))
+      (desktop-chat-history-attach history)
       (desktop-conversation-view--install-dispatch view subscription)
       (desktop-conversation-view--render view)
       view)))

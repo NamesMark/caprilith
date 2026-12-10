@@ -699,6 +699,7 @@
                             (:file "src/desktop/connection")
                             (:file "src/desktop/chat-renderer")
                             (:file "src/desktop/conversation-composer")
+                            (:file "src/desktop/conversation-history")
                             (:file "src/desktop/conversation-view")
                             (:file "src/desktop/mutation-view")
                             (:file "src/desktop/operations-view")

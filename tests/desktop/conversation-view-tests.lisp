@@ -64,6 +64,26 @@
       (test-assert (rest entry) (first entry)))
     nil))
 
+(-> desktop-conversation-tests--with-histories (function) null)
+(defun desktop-conversation-tests--with-histories (function)
+  "Run FUNCTION with two independently owned history components on the GTK thread."
+  (let ((failure nil))
+    (setf *desktop-conversation-tests-checks* nil)
+    (let ((*desktop-application-smoke-test-observer*
+            (lambda (window)
+              (handler-case
+                  (funcall function
+                           (desktop-chat-history-create)
+                           (desktop-chat-history-create))
+                (error (condition)
+                  (setf failure condition)))
+              (gtk:window-close window))))
+      (desktop-application-run :smoke-test-p t))
+    (when failure (error failure))
+    (dolist (entry (nreverse *desktop-conversation-tests-checks*))
+      (test-assert (rest entry) (first entry)))
+    nil))
+
 (-> desktop-conversation-tests--record-submit (cons) function)
 (defun desktop-conversation-tests--record-submit (calls)
   "Return a desktop-subscription-submit replacement that records into CALLS' cell."
@@ -148,10 +168,17 @@
        (sb-sys:sap= (gobject:object-pointer left)
                     (gobject:object-pointer right))))
 
+(-> desktop-conversation-tests--handler-connected-p (t t) boolean)
+(defun desktop-conversation-tests--handler-connected-p (object handler)
+  "Return whether HANDLER is still connected to OBJECT."
+  (and handler
+       (gobject:signal-handler-is-connected object handler)))
+
 (-> desktop-conversation-tests--history-row-count (desktop-conversation-view) integer)
 (defun desktop-conversation-tests--history-row-count (view)
   "Return how many history rows VIEW currently shows."
-  (let ((history (desktop-conversation-view-history-list view)))
+  (let ((history (desktop-chat-history-list
+                  (desktop-conversation-view-history view))))
     (loop for index from 0
           while (gtk:list-box-get-row-at-index history index)
           count t)))
@@ -159,17 +186,7 @@
 (-> desktop-conversation-tests--adjustment (desktop-conversation-view) t)
 (defun desktop-conversation-tests--adjustment (view)
   "Return VIEW's history vertical adjustment."
-  (gtk:scrolled-window-vadjustment
-   (desktop-conversation-view-history-scroll view)))
-
-(-> desktop-conversation-tests--install-latest-button
-    (desktop-conversation-view) t)
-(defun desktop-conversation-tests--install-latest-button (view)
-  "Add the named Latest control a shell installs and return it."
-  (let ((button (gtk:make-button :label "Latest")))
-    (setf (gtk:widget-name button) "desktop-latest-button")
-    (gtk:box-append (desktop-conversation-view-navigation view) button)
-    button))
+  (desktop-chat-history-adjustment (desktop-conversation-view-history view)))
 
 (-> desktop-conversation-tests--history-message-row (t integer) t)
 (defun desktop-conversation-tests--history-message-row (history index)
@@ -340,6 +357,329 @@
           "Ctrl+L leaves every other handler alone"))))
     nil))
 
+(-> test-desktop-chat-history-component () null)
+(defun test-desktop-chat-history-component ()
+  "Two independently owned histories keep follow, unread, feedback and spinner state apart."
+  (desktop-conversation-tests--with-histories
+   (lambda (first-history second-history)
+     (unwind-protect
+          (let* ((first-scroll      (desktop-chat-history-scroll first-history))
+                 (second-scroll     (desktop-chat-history-scroll second-history))
+                 (first-list        (desktop-chat-history-list first-history))
+                 (second-list       (desktop-chat-history-list second-history))
+                 (first-adjustment  (desktop-chat-history-adjustment first-history))
+                 (second-adjustment (desktop-chat-history-adjustment second-history))
+                 (first-button      (desktop-chat-history-latest-button first-history))
+                 (second-button     (desktop-chat-history-latest-button second-history))
+                 (first-spinner     (desktop-chat-history-spinner first-history))
+                 (second-spinner    (desktop-chat-history-spinner second-history))
+                 (first-widget      (desktop-chat-history-widget first-history))
+                 (second-widget     (desktop-chat-history-widget second-history)))
+            (desktop-conversation-tests--check
+             (and first-scroll second-scroll first-list second-list
+                  first-adjustment second-adjustment first-button second-button
+                  first-spinner second-spinner first-widget second-widget)
+             "each history directly owns its scroll, list, adjustment, Latest, spinner, and root")
+            (desktop-conversation-tests--check
+             (and (not (eq first-scroll second-scroll))
+                  (not (eq first-list second-list))
+                  (not (eq first-adjustment second-adjustment))
+                  (not (desktop-conversation-tests--same-widget-p
+                        first-button second-button))
+                  (not (desktop-conversation-tests--same-widget-p
+                        first-spinner second-spinner))
+                  (not (desktop-conversation-tests--same-widget-p
+                        first-widget second-widget)))
+             "two histories own distinct widgets and follow state")
+            (desktop-conversation-tests--check
+             (and (equal "desktop-latest-button" (gtk:widget-name first-button))
+                  (equal "desktop-chat-spinner" (gtk:widget-name first-spinner)))
+             "each history keeps the established Latest and spinner names")
+            (desktop-conversation-tests--check
+             (and (not (gtk:widget-visible-p first-spinner))
+                  (not (gtk:widget-visible-p second-spinner)))
+             "history spinners start hidden")
+            (setf (gtk:adjustment-page-size first-adjustment) 100.0d0
+                  (gtk:adjustment-upper first-adjustment) 400.0d0
+                  (gtk:adjustment-page-size second-adjustment) 100.0d0
+                  (gtk:adjustment-upper second-adjustment) 400.0d0)
+            (desktop-chat-history-attach first-history)
+            (desktop-chat-history-attach second-history)
+            (desktop-conversation-tests--check
+             (and (desktop-conversation-tests--handler-connected-p
+                   first-adjustment
+                   (desktop-chat-history-changed-handler first-history))
+                  (desktop-conversation-tests--handler-connected-p
+                   first-adjustment
+                   (desktop-chat-history-value-handler first-history))
+                  (desktop-conversation-tests--handler-connected-p
+                   first-widget
+                   (desktop-chat-history-close-handler first-history)))
+             "attach installs exactly one connected handler set")
+            (desktop-chat-history-scroll-to-end first-history :force t)
+            (desktop-chat-history-scroll-to-end second-history :force t)
+            (desktop-conversation-tests--check
+             (and (desktop-chat-history-following-p first-history)
+                  (desktop-chat-history-following-p second-history))
+             "both attached histories follow their history")
+            (desktop-conversation-tests--check
+             (and (= 300.0d0 (gtk:adjustment-value first-adjustment))
+                  (= 300.0d0 (gtk:adjustment-value second-adjustment)))
+             "identical geometry puts both histories at the same end")
+            (setf (gtk:adjustment-value second-adjustment) 299.0d0)
+            (desktop-conversation-tests--check
+             (desktop-chat-history-following-p second-history)
+             "one unit from the end still counts as following")
+            (setf (gtk:adjustment-value second-adjustment) 298.0d0)
+            (desktop-conversation-tests--check
+             (not (desktop-chat-history-following-p second-history))
+             "more than one unit from the end pauses following")
+            (desktop-chat-history-scroll-to-end second-history :force t)
+            (let ((first-notifications  0)
+                  (second-notifications 0))
+              (desktop-chat-history-set-change-handler
+               first-history
+               (lambda ()
+                 (incf first-notifications)))
+              (desktop-chat-history-set-change-handler
+               second-history
+               (lambda ()
+                 (incf second-notifications)))
+              (setf first-notifications  0
+                    second-notifications 0)
+              (setf (gtk:adjustment-value first-adjustment) 0.0d0)
+              (desktop-conversation-tests--check
+               (and (not (desktop-chat-history-following-p first-history))
+                    (desktop-chat-history-following-p second-history))
+               "scrolling only the first history pauses only its following")
+              (desktop-conversation-tests--check
+               (and (plusp first-notifications)
+                    (zerop second-notifications))
+               "only the moved history notifies its change handler")
+              (desktop-chat-history-note-update first-history :streaming-p t)
+              (desktop-chat-history-note-update second-history :streaming-p t)
+              (desktop-conversation-tests--check
+               (and (desktop-chat-history-unread-p first-history)
+                    (not (desktop-chat-history-unread-p second-history)))
+               "a paused history alone records streaming unread state")
+              (desktop-conversation-tests--check
+               (and (equal "New messages"
+                           (desktop-conversation-tests--button-label first-button))
+                    (equal "Latest"
+                           (desktop-conversation-tests--button-label second-button)))
+               "only the paused history suggests New messages")
+              (desktop-conversation-tests--check
+               (and (member "suggested-action"
+                            (gtk:widget-css-classes first-button)
+                            :test #'equal)
+                    (not (member "suggested-action"
+                                 (gtk:widget-css-classes second-button)
+                                 :test #'equal)))
+               "only the paused history marks Latest as suggested")
+              (desktop-conversation-tests--check
+               (and (gtk:widget-sensitive-p first-button)
+                    (not (gtk:widget-sensitive-p second-button)))
+               "Latest is sensitive only while its own history is paused"))
+            (desktop-conversation-tests--click
+             (desktop-chat-history-latest-button first-history))
+            (desktop-conversation-tests--check
+             (and (= 300.0d0 (gtk:adjustment-value first-adjustment))
+                  (desktop-chat-history-following-p first-history)
+                  (not (desktop-chat-history-unread-p first-history)))
+             "Latest forces the first history to its end and clears unread")
+            (desktop-conversation-tests--check
+             (and (equal "Latest"
+                         (desktop-conversation-tests--button-label first-button))
+                  (not (member "suggested-action"
+                               (gtk:widget-css-classes first-button)
+                               :test #'equal)))
+             "Latest restores the ordinary first feedback")
+            (desktop-conversation-tests--check
+             (and (= 300.0d0 (gtk:adjustment-value second-adjustment))
+                  (desktop-chat-history-following-p second-history)
+                  (not (desktop-chat-history-unread-p second-history))
+                  (equal "Latest"
+                         (desktop-conversation-tests--button-label second-button)))
+             "Latest leaves the second history alone")
+            (let ((first-starts   0)
+                  (first-stops    0)
+                  (second-starts  0)
+                  (second-stops   0)
+                  (start (symbol-function 'gtk:spinner-start))
+                  (stop  (symbol-function 'gtk:spinner-stop)))
+              (test-call-with-function-replacements
+               (list
+                (list 'gtk:spinner-start
+                      (lambda (spinner)
+                        (when (desktop-conversation-tests--same-widget-p
+                               spinner first-spinner)
+                          (incf first-starts))
+                        (when (desktop-conversation-tests--same-widget-p
+                               spinner second-spinner)
+                          (incf second-starts))
+                        (funcall start spinner)))
+                (list 'gtk:spinner-stop
+                      (lambda (spinner)
+                        (when (desktop-conversation-tests--same-widget-p
+                               spinner first-spinner)
+                          (incf first-stops))
+                        (when (desktop-conversation-tests--same-widget-p
+                               spinner second-spinner)
+                          (incf second-stops))
+                        (funcall stop spinner))))
+               (lambda ()
+                 (desktop-chat-history-set-activity first-history :working)
+                 (desktop-chat-history-set-activity second-history :working)
+                 (desktop-conversation-tests--check
+                  (and (gtk:widget-visible-p first-spinner)
+                       (gtk:widget-visible-p second-spinner))
+                  "working activity shows each history spinner")
+                 (desktop-conversation-tests--check
+                  (and (plusp first-starts)
+                       (plusp second-starts))
+                  "working activity starts each history spinner")
+                 (setf first-starts  0
+                       first-stops   0
+                       second-starts 0
+                       second-stops  0)
+                 (desktop-chat-history-set-activity first-history :ready)
+                 (desktop-conversation-tests--check
+                  (and (not (gtk:widget-visible-p first-spinner))
+                       (gtk:widget-visible-p second-spinner))
+                  "ready activity hides only its own spinner")
+                 (desktop-conversation-tests--check
+                  (and (plusp first-stops)
+                       (zerop second-stops))
+                  "ready activity stops only its own spinner")
+                 (setf first-starts  0
+                       first-stops   0
+                       second-starts 0
+                       second-stops  0)
+                 (desktop-chat-history-set-activity second-history :ready)
+                 (desktop-conversation-tests--check
+                  (and (not (gtk:widget-visible-p second-spinner))
+                       (plusp second-stops)
+                       (zerop first-stops))
+                  "the second history stops independently"))))
+            (setf (gtk:adjustment-value first-adjustment) 0.0d0)
+            (desktop-chat-history-note-update first-history :streaming-p t)
+            (desktop-conversation-tests--check
+             (desktop-chat-history-unread-p first-history)
+             "the first history can become unread again")
+            (let ((old-changed (desktop-chat-history-changed-handler first-history))
+                  (old-value   (desktop-chat-history-value-handler first-history))
+                  (old-close   (desktop-chat-history-close-handler first-history))
+                  (second-changed
+                    (desktop-chat-history-changed-handler second-history))
+                  (second-value
+                    (desktop-chat-history-value-handler second-history))
+                  (second-close
+                    (desktop-chat-history-close-handler second-history)))
+              (desktop-chat-history-disconnect first-history)
+              (desktop-conversation-tests--check
+               (and (not (desktop-conversation-tests--handler-connected-p
+                          first-adjustment old-changed))
+                    (not (desktop-conversation-tests--handler-connected-p
+                          first-adjustment old-value))
+                    (not (desktop-conversation-tests--handler-connected-p
+                          first-widget old-close)))
+               "disconnect releases the first history's adjustment and root handlers")
+              (desktop-conversation-tests--check
+               (and (desktop-conversation-tests--handler-connected-p
+                     second-adjustment second-changed)
+                    (desktop-conversation-tests--handler-connected-p
+                     second-adjustment second-value)
+                    (desktop-conversation-tests--handler-connected-p
+                     second-widget second-close))
+               "disconnect leaves the second history's handlers connected")
+              (setf (gtk:adjustment-upper first-adjustment)  600.0d0
+                    (gtk:adjustment-upper second-adjustment) 600.0d0)
+              (desktop-conversation-tests--check
+               (= 0.0d0 (gtk:adjustment-value first-adjustment))
+               "a disconnected history no longer follows geometry")
+              (desktop-conversation-tests--check
+               (= 500.0d0 (gtk:adjustment-value second-adjustment))
+               "the connected history still follows geometry")
+              (let ((signals nil)
+                    (connect (symbol-function 'gtk:connect)))
+                (test-call-with-function-replacements
+                 (list
+                  (list 'gtk:connect
+                        (lambda (object signal function &rest arguments)
+                          (when (or (desktop-conversation-tests--same-widget-p
+                                     object first-adjustment)
+                                    (desktop-conversation-tests--same-widget-p
+                                     object first-widget))
+                            (push signal signals))
+                          (apply connect object signal function arguments))))
+                 (lambda ()
+                   (desktop-chat-history-reset first-history)))
+                (desktop-conversation-tests--check
+                 (and (= 1 (count "changed" signals :test #'equal))
+                      (= 1 (count "value-changed" signals :test #'equal))
+                      (= 1 (count "unrealize" signals :test #'equal)))
+                 "reset installs exactly one changed/value/close handler set"))
+              (desktop-conversation-tests--check
+               (and (desktop-chat-history-following-p first-history)
+                    (not (desktop-chat-history-unread-p first-history)))
+               "reset restores following and clears unread")
+              (let ((new-changed (desktop-chat-history-changed-handler first-history))
+                    (new-value   (desktop-chat-history-value-handler first-history))
+                    (new-close   (desktop-chat-history-close-handler first-history)))
+                (desktop-conversation-tests--check
+                 (and (desktop-conversation-tests--handler-connected-p
+                       first-adjustment new-changed)
+                      (desktop-conversation-tests--handler-connected-p
+                       first-adjustment new-value)
+                      (desktop-conversation-tests--handler-connected-p
+                       first-widget new-close)
+                      (not (eql old-changed new-changed))
+                      (not (eql old-value new-value))
+                      (not (eql old-close new-close)))
+                 "reset installs one fresh connected handler set")
+                (let ((new-connects 0)
+                      (connect (symbol-function 'gtk:connect)))
+                  (test-call-with-function-replacements
+                   (list
+                    (list 'gtk:connect
+                          (lambda (object signal function &rest arguments)
+                            (declare (ignore signal))
+                            (when (or (desktop-conversation-tests--same-widget-p
+                                       object first-adjustment)
+                                      (desktop-conversation-tests--same-widget-p
+                                       object first-widget))
+                              (incf new-connects))
+                            (apply connect object signal function arguments))))
+                   (lambda ()
+                     (desktop-chat-history-attach first-history)))
+                  (desktop-conversation-tests--check
+                   (zerop new-connects)
+                   "reattach installs no additional handlers"))
+                (desktop-conversation-tests--check
+                 (and (eql new-changed
+                           (desktop-chat-history-changed-handler first-history))
+                      (eql new-value
+                           (desktop-chat-history-value-handler first-history))
+                      (eql new-close
+                           (desktop-chat-history-close-handler first-history)))
+                 "reattach keeps exactly one handler set"))
+              (setf (gtk:adjustment-upper first-adjustment) 800.0d0)
+              (desktop-conversation-tests--check
+               (= 700.0d0 (gtk:adjustment-value first-adjustment))
+               "the reset history follows geometry again")
+              (desktop-conversation-tests--check
+               (= 500.0d0 (gtk:adjustment-value second-adjustment))
+               "resetting the first history leaves the second viewport alone")
+              (desktop-chat-history-update-feedback first-history)
+              (desktop-conversation-tests--check
+               (and (equal "Latest"
+                           (desktop-conversation-tests--button-label first-button))
+                    (not (gtk:widget-sensitive-p first-button)))
+               "reset feedback shows Latest as disabled while following")))
+       (desktop-chat-history-disconnect first-history)
+       (desktop-chat-history-disconnect second-history))))
+  nil)
+
 (-> test-desktop-chat-follow-manual-scroll () null)
 (defun test-desktop-chat-follow-manual-scroll ()
   "Geometry changes follow at the end; scrolling up pauses; forcing resumes."
@@ -350,13 +690,14 @@
     (desktop-conversation-tests--with-view
      subscription
      (lambda (view)
-       (let ((adjustment (desktop-conversation-tests--adjustment view)))
+       (let* ((history    (desktop-conversation-view-history view))
+              (adjustment (desktop-chat-history-adjustment history)))
          (setf (gtk:adjustment-page-size adjustment) 100.0d0
                (gtk:adjustment-upper adjustment) 400.0d0)
-         (desktop-chat-follow-install view)
-         (desktop-conversation-view--scroll-history-to-end view :force t)
+         (desktop-chat-history-attach history)
+         (desktop-chat-history-scroll-to-end history :force t)
          (desktop-conversation-tests--check
-          (desktop-chat-following-p view)
+          (desktop-chat-history-following-p history)
           "a fresh view follows its history")
          (desktop-conversation-tests--check
           (= 300.0d0 (gtk:adjustment-value adjustment))
@@ -366,24 +707,24 @@
           (= 500.0d0 (gtk:adjustment-value adjustment))
           "a geometry change follows to the new end")
          (desktop-conversation-tests--check
-          (desktop-chat-following-p view)
+          (desktop-chat-history-following-p history)
           "following survives a geometry change")
          (setf (gtk:adjustment-value adjustment) 150.0d0)
          (desktop-conversation-tests--check
-          (not (desktop-chat-following-p view))
+          (not (desktop-chat-history-following-p history))
           "scrolling up clears following")
          (setf (gtk:adjustment-upper adjustment) 800.0d0)
          (desktop-conversation-tests--check
           (= 150.0d0 (gtk:adjustment-value adjustment))
           "a paused viewport keeps its position across geometry changes")
-         (desktop-conversation-view--scroll-history-to-end view :force t)
+         (desktop-chat-history-scroll-to-end history :force t)
          (desktop-conversation-tests--check
-          (desktop-chat-following-p view)
+          (desktop-chat-history-following-p history)
           "forced Latest scrolling resumes following")
          (desktop-conversation-tests--check
           (= 700.0d0 (gtk:adjustment-value adjustment))
           "forced Latest scrolling reaches the end")
-         (desktop-conversation-view--disconnect-scroll-handler view)))))
+         (desktop-chat-history-disconnect history)))))
   nil)
 
 (-> test-desktop-chat-follow-teardown () null)
@@ -393,50 +734,45 @@
     (desktop-conversation-tests--with-view
      subscription
      (lambda (view)
-       (let* ((adjustment (desktop-conversation-tests--adjustment view))
-              (widget     (desktop-conversation-view-widget view))
-              (state      (desktop-chat-follow-install view))
-              (legacy     (gtk:connect adjustment "changed"
-                                       (lambda (changed)
-                                         (declare (ignore changed))
-                                         nil)))
+       (let* ((history    (desktop-conversation-view-history view))
+              (adjustment (desktop-chat-history-adjustment history))
+              (widget     (desktop-chat-history-widget history))
+              (changed    (desktop-chat-history-changed-handler history))
+              (value      (desktop-chat-history-value-handler history))
+              (close      (desktop-chat-history-close-handler history))
               (foreign    (gtk:connect adjustment "changed"
                                        (lambda (changed)
                                          (declare (ignore changed))
                                          nil))))
-         (setf (desktop-conversation-view-scroll-handler view) legacy
-               (gethash view *desktop-chat-unread*) t)
-         (desktop-conversation-view--disconnect-scroll-handler view)
+         (setf (desktop-chat-history-unread-p history) t)
+         (desktop-chat-history-disconnect history)
          (desktop-conversation-tests--check
-          (not (gobject:signal-handler-is-connected
-                adjustment
-                (desktop-chat-follow-changed-handler state)))
+          (not (desktop-conversation-tests--handler-connected-p
+                adjustment changed))
           "teardown disconnects the geometry handler")
          (desktop-conversation-tests--check
-          (not (gobject:signal-handler-is-connected
-                adjustment
-                (desktop-chat-follow-value-handler state)))
+          (not (desktop-conversation-tests--handler-connected-p
+                adjustment value))
           "teardown disconnects the manual-scroll handler")
          (desktop-conversation-tests--check
-          (not (gobject:signal-handler-is-connected
-                widget
-                (desktop-chat-follow-close-handler state)))
+          (not (desktop-conversation-tests--handler-connected-p widget close))
           "teardown disconnects the close handler")
          (desktop-conversation-tests--check
-          (not (gobject:signal-handler-is-connected adjustment legacy))
-          "teardown disconnects a legacy scroll handler")
-         (desktop-conversation-tests--check
-          (gobject:signal-handler-is-connected adjustment foreign)
+          (desktop-conversation-tests--handler-connected-p adjustment foreign)
           "teardown leaves foreign handlers alone")
          (desktop-conversation-tests--check
-          (null (gethash view *desktop-chat-follow-states*))
-          "teardown forgets the view's follow state")
+          (and (desktop-chat-history-following-p history)
+               (not (desktop-chat-history-unread-p history)))
+          "teardown restores following and clears unread")
          (desktop-conversation-tests--check
-          (null (gethash view *desktop-chat-unread*))
-          "teardown forgets the view's unread state")
+          (null (desktop-chat-history-changed-handler history))
+          "teardown clears the changed handler slot")
          (desktop-conversation-tests--check
-          (null (desktop-conversation-view-scroll-handler view))
-          "teardown clears the legacy handler slot")
+          (null (desktop-chat-history-value-handler history))
+          "teardown clears the value handler slot")
+         (desktop-conversation-tests--check
+          (null (desktop-chat-history-close-handler history))
+          "teardown clears the close handler slot")
          (gobject:signal-handler-disconnect adjustment foreign)))))
   nil)
 
@@ -469,24 +805,24 @@
     (desktop-conversation-tests--with-view
      subscription
      (lambda (view)
-       (let* ((projection (desktop-conversation-view-projection view))
-              (adjustment (desktop-conversation-tests--adjustment view))
-              (button     (desktop-conversation-tests--install-latest-button
-                           view)))
+       (let* ((history    (desktop-conversation-view-history view))
+              (projection (desktop-conversation-view-projection view))
+              (adjustment (desktop-chat-history-adjustment history))
+              (button     (desktop-chat-history-latest-button history)))
          (setf (gtk:adjustment-page-size adjustment) 100.0d0
                (gtk:adjustment-upper adjustment) 400.0d0)
-         (desktop-chat-follow-install view)
-         (desktop-conversation-view--scroll-history-to-end view :force t)
-         (desktop-chat-feedback-update view)
+         (desktop-chat-history-attach history)
+         (desktop-chat-history-scroll-to-end history :force t)
+         (desktop-chat-history-update-feedback history)
          (desktop-conversation-tests--check
           (equal "Latest" (desktop-conversation-tests--button-label button))
           "a following view shows Latest")
          (desktop-conversation-tests--check
-          (null (gethash view *desktop-chat-unread*))
+          (not (desktop-chat-history-unread-p history))
           "a following view has no unread state")
          (setf (gtk:adjustment-value adjustment) 0.0d0)
          (desktop-conversation-tests--check
-          (not (desktop-chat-following-p view))
+          (not (desktop-chat-history-following-p history))
           "an upward move pauses following")
          (desktop-projection-reset
           projection
@@ -498,14 +834,14 @@
           (= 0.0d0 (gtk:adjustment-value adjustment))
           "a paused render does not move the viewport")
          (desktop-conversation-tests--check
-          (gethash view *desktop-chat-unread*)
+          (desktop-chat-history-unread-p history)
           "a paused render marks unread content")
          (desktop-conversation-tests--check
           (equal "New messages" (desktop-conversation-tests--button-label button))
           "a paused view exposes New messages")
          (setf (gtk:adjustment-value adjustment) 120.0d0)
          (desktop-conversation-tests--check
-          (not (desktop-chat-following-p view))
+          (not (desktop-chat-history-following-p history))
           "a nonzero upward position pauses following")
          (desktop-projection-reset
           projection
@@ -518,15 +854,15 @@
           (= 120.0d0 (gtk:adjustment-value adjustment))
           "a nonzero paused render keeps its viewport position")
          (desktop-conversation-tests--check
-          (gethash view *desktop-chat-unread*)
+          (desktop-chat-history-unread-p history)
           "a nonzero paused render marks unread content")
          (desktop-conversation-tests--check
           (equal "New messages" (desktop-conversation-tests--button-label button))
           "a nonzero paused view exposes New messages")
-         (desktop-conversation-view--scroll-history-to-end view :force t)
-         (desktop-chat-feedback-update view)
+         (desktop-chat-history-scroll-to-end history :force t)
+         (desktop-chat-history-update-feedback history)
          (desktop-conversation-tests--check
-          (null (gethash view *desktop-chat-unread*))
+          (not (desktop-chat-history-unread-p history))
           "Latest clears unread state")
          (desktop-conversation-tests--check
           (equal "Latest" (desktop-conversation-tests--button-label button))
@@ -539,9 +875,9 @@
                             (:sequence 3 :kind :message :id "record:3" :role :assistant :text "three"))))
          (desktop-conversation-view--render view)
          (desktop-conversation-tests--check
-          (null (gethash view *desktop-chat-unread*))
+          (not (desktop-chat-history-unread-p history))
           "a following render creates no unread state")
-         (desktop-conversation-view--disconnect-scroll-handler view)))))
+         (desktop-chat-history-disconnect history)))))
   nil)
 
 (-> test-desktop-chat-copy-message () null)
@@ -1251,7 +1587,7 @@
      subscription
      (lambda (view)
        (let* ((projection (desktop-conversation-view-projection view))
-              (history    (desktop-conversation-view-history-list view))
+              (history    (desktop-chat-history-list (desktop-conversation-view-history view)))
               (row        (desktop-conversation-tests--history-message-row
                            history 0))
               (label      (desktop-conversation-tests--history-label history 0))
@@ -1369,7 +1705,7 @@
      subscription
      (lambda (view)
        (let* ((projection (desktop-conversation-view-projection view))
-              (history    (desktop-conversation-view-history-list view)))
+              (history    (desktop-chat-history-list (desktop-conversation-view-history view))))
          (desktop-conversation-tests--check
           (desktop-projection-apply
            projection (list :text :delta "The answer" :sequence 1))
@@ -1527,7 +1863,7 @@
                       "the adopted subscription still renders history")
                      (desktop-conversation-tests--check
                       (let ((row (gtk:list-box-get-row-at-index
-                                  (desktop-conversation-view-history-list view)
+                                  (desktop-chat-history-list (desktop-conversation-view-history view))
                                   0)))
                         (and row (gtk:widget-first-child row)))
                       "the adopted subscription renders its new message")))
@@ -1553,7 +1889,7 @@
                     "the channel list is present")
        (desktop-conversation-tests--check (equal "desktop-history-list"
                                            (gtk:widget-name
-                                            (desktop-conversation-view-history-list view)))
+                                            (desktop-chat-history-list (desktop-conversation-view-history view))))
                     "the history list is present")
        (desktop-conversation-tests--check (equal "desktop-composer"
                                            (gtk:widget-name
@@ -1580,7 +1916,7 @@
                                            (gtk:widget-name
                                             (desktop-conversation-view-navigation view)))
                     "the compact chat navigation is present")
-       (let* ((history (desktop-conversation-view-history-list view))
+       (let* ((history (desktop-chat-history-list (desktop-conversation-view-history view)))
               (row     (desktop-conversation-tests--history-message-row
                         history 0)))
          (desktop-conversation-tests--check
@@ -1744,18 +2080,19 @@ two") (:bullets ("item")))
     (desktop-conversation-tests--with-view
      subscription
      (lambda (view)
-       (let* ((projection (desktop-conversation-view-projection view))
-              (history    (desktop-conversation-view-history-list view))
-              (adjustment (desktop-conversation-tests--adjustment view))
+       (let* ((history-component (desktop-conversation-view-history view))
+              (projection (desktop-conversation-view-projection view))
+              (history    (desktop-chat-history-list history-component))
+              (adjustment (desktop-chat-history-adjustment history-component))
               (buffer     (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
-              (button     (desktop-conversation-tests--install-latest-button view))
+              (button     (desktop-chat-history-latest-button history-component))
               (first-row  (gtk:list-box-get-row-at-index history 0))
               (second-row (gtk:list-box-get-row-at-index history 1)))
          (setf (gtk:adjustment-page-size adjustment) 100.0d0
                (gtk:adjustment-upper adjustment) 400.0d0
                (gtk:text-buffer-text buffer) "unsent draft")
-         (desktop-chat-follow-install view)
-         (desktop-conversation-view--scroll-history-to-end view :force t)
+         (desktop-chat-history-attach history-component)
+         (desktop-chat-history-scroll-to-end history-component :force t)
          (setf (gtk:adjustment-value adjustment) 40.0d0)
          (desktop-projection-apply
           projection (list :text :delta "Hello **wor" :sequence 3))
@@ -1797,7 +2134,7 @@ unfinished" :sequence 4))
             (= 40.0d0 (gtk:adjustment-value adjustment))
             "the paused viewport does not move")
            (desktop-conversation-tests--check
-            (not (desktop-chat-following-p view))
+            (not (desktop-chat-history-following-p history-component))
             "streaming keeps following paused")
            (desktop-conversation-tests--check
             (equal "New messages" (desktop-conversation-tests--button-label button))
@@ -1858,17 +2195,18 @@ unfinished" :sequence 4))
     (desktop-conversation-tests--with-view
      subscription
      (lambda (view)
-       (let* ((projection (desktop-conversation-view-projection view))
-              (history    (desktop-conversation-view-history-list view))
-              (adjustment (desktop-conversation-tests--adjustment view))
+       (let* ((history-component (desktop-conversation-view-history view))
+              (projection (desktop-conversation-view-projection view))
+              (history    (desktop-chat-history-list history-component))
+              (adjustment (desktop-chat-history-adjustment history-component))
               (buffer     (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
               (first-row  (gtk:list-box-get-row-at-index history 0))
               (second-row (gtk:list-box-get-row-at-index history 1)))
          (setf (gtk:adjustment-page-size adjustment) 100.0d0
                (gtk:adjustment-upper adjustment) 400.0d0
                (gtk:text-buffer-text buffer) "unsent draft")
-         (desktop-chat-follow-install view)
-         (desktop-conversation-view--scroll-history-to-end view :force t)
+         (desktop-chat-history-attach history-component)
+         (desktop-chat-history-scroll-to-end history-component :force t)
          (setf (gtk:adjustment-value adjustment) 40.0d0)
          (desktop-projection-apply
           projection (list :text :delta "partial" :sequence 3))
@@ -1897,7 +2235,7 @@ unfinished" :sequence 4))
           "durable rows stay and no streaming surface remains")
          (desktop-conversation-tests--check
           (and (= 40.0d0 (gtk:adjustment-value adjustment))
-               (not (desktop-chat-following-p view))
+               (not (desktop-chat-history-following-p history-component))
                (equal "unsent draft" (gtk:text-buffer-text buffer)))
           "scroll pause and draft survive the removal")))))
   nil)
@@ -1913,7 +2251,7 @@ unfinished" :sequence 4))
      subscription
      (lambda (view)
        (let* ((projection (desktop-conversation-view-projection view))
-              (history    (desktop-conversation-view-history-list view))
+              (history    (desktop-chat-history-list (desktop-conversation-view-history view)))
               (other-box  (gtk:widget-first-child
                            (gtk:list-box-get-row-at-index history 0)))
               (writes     nil))
@@ -1989,7 +2327,7 @@ unfinished" :sequence 4))
 (defun desktop-conversation-tests--card (view index)
   "Return the activity card at INDEX of VIEW's history, or NIL."
   (let* ((row  (gtk:list-box-get-row-at-index
-                (desktop-conversation-view-history-list view) index))
+                (desktop-chat-history-list (desktop-conversation-view-history view)) index))
          (card (and row (gtk:widget-first-child row))))
     (and card (equal "desktop-activity-card" (gtk:widget-name card)) card)))
 
@@ -2156,7 +2494,7 @@ unfinished" :sequence 4))
     (desktop-conversation-tests--with-view
      subscription
      (lambda (view)
-       (let* ((history   (desktop-conversation-view-history-list view))
+       (let* ((history   (desktop-chat-history-list (desktop-conversation-view-history view)))
               (first-row (gtk:list-box-get-row-at-index history 0))
               (huge      (make-string 10000 :initial-element #\x))
               (steps     (loop repeat 30
@@ -2392,15 +2730,16 @@ unfinished" :sequence 4))
     (desktop-conversation-tests--with-view
      subscription
      (lambda (view)
-       (let* ((history    (desktop-conversation-view-history-list view))
-              (adjustment (desktop-conversation-tests--adjustment view))
+       (let* ((history-component (desktop-conversation-view-history view))
+              (history    (desktop-chat-history-list history-component))
+              (adjustment (desktop-chat-history-adjustment history-component))
               (buffer     (desktop-conversation-composer-buffer (desktop-conversation-view-composer view)))
               (first-row  (gtk:list-box-get-row-at-index history 0)))
          (setf (gtk:adjustment-page-size adjustment) 100.0d0
                (gtk:adjustment-upper adjustment) 400.0d0
                (gtk:text-buffer-text buffer) "unsent draft")
-         (desktop-chat-follow-install view)
-         (desktop-conversation-view--scroll-history-to-end view :force t)
+         (desktop-chat-history-attach history-component)
+         (desktop-chat-history-scroll-to-end history-component :force t)
          (setf (gtk:adjustment-value adjustment) 40.0d0)
          (setf (desktop-subscription-plan subscription)
                '(:objective "Ship" :steps ((:id "a" :text "one" :status :doing))))
@@ -2410,8 +2749,8 @@ unfinished" :sequence 4))
                (desktop-conversation-tests--same-widget-p
                 first-row (gtk:list-box-get-row-at-index history 0))
                (= 40.0d0 (gtk:adjustment-value adjustment))
-               (not (desktop-chat-following-p view))
-               (gethash view *desktop-chat-unread*)
+               (not (desktop-chat-history-following-p history-component))
+               (desktop-chat-history-unread-p history-component)
                (equal "unsent draft" (gtk:text-buffer-text buffer)))
           "a card keeps rows, scroll pause, unread feedback and the draft")))))
   nil)
@@ -2592,7 +2931,7 @@ unfinished" :sequence 4))
      subscription
      (lambda (view)
        (let* ((projection (desktop-conversation-view-projection view))
-              (history    (desktop-conversation-view-history-list view))
+              (history    (desktop-chat-history-list (desktop-conversation-view-history view)))
               (first-row  (gtk:list-box-get-row-at-index history 0))
               (plan       (desktop-conversation-tests--card view 1))
               (answer     (gtk:widget-first-child
@@ -2642,7 +2981,7 @@ unfinished" :sequence 4))
     (desktop-conversation-tests--with-view
      subscription
      (lambda (view)
-       (let* ((history   (desktop-conversation-view-history-list view))
+       (let* ((history   (desktop-chat-history-list (desktop-conversation-view-history view)))
               (first-row (gtk:list-box-get-row-at-index history 0))
               (card      (desktop-conversation-tests--card view 1))
               (answer    (gtk:widget-first-child

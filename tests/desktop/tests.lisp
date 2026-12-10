@@ -53,6 +53,7 @@
     test-desktop-subscription-switch
     test-desktop-subscription-reconnect-never-resubmits
     test-desktop-composer-component
+    test-desktop-chat-history-component
     test-desktop-composer-enter-submits
     test-desktop-composer-send-button
     test-desktop-composer-busy-submission

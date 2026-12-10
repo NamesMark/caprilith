@@ -53,7 +53,7 @@
 (-> desktop-shell-tests--at-end-p (desktop-conversation-view) boolean)
 (defun desktop-shell-tests--at-end-p (conversation)
   "Return whether CONVERSATION's history adjustment sits at its end."
-  (let* ((scroll     (desktop-conversation-view-history-scroll conversation))
+  (let* ((scroll     (desktop-chat-history-scroll (desktop-conversation-view-history conversation)))
          (adjustment (gtk:scrolled-window-vadjustment scroll))
          (end        (max 0 (- (gtk:adjustment-upper adjustment)
                                (gtk:adjustment-page-size adjustment)))))
@@ -329,7 +329,7 @@ windows immediately; a deferred test closes them from its own later callback."
         "operations stay off the chat page")
        (desktop-shell-tests--check
         (gtk:widget-vexpand-p
-         (desktop-conversation-view-history-scroll conversation))
+         (desktop-chat-history-scroll (desktop-conversation-view-history conversation)))
         "history can expand into the available height")
        (desktop-shell-tests--check
         (>= (gtk:widget-height
@@ -413,7 +413,7 @@ windows immediately; a deferred test closes them from its own later callback."
                 (desktop-conversation-view-projection conversation))
               (adjustment
                 (gtk:scrolled-window-vadjustment
-                 (desktop-conversation-view-history-scroll conversation))))
+                 (desktop-chat-history-scroll (desktop-conversation-view-history conversation)))))
          (setf (gtk:adjustment-value adjustment) 0.0d0)
          (desktop-shell-tests--check
           (not (desktop-shell-tests--at-end-p conversation))
@@ -2429,7 +2429,7 @@ the allocated bounds rather than the narrower content width."
                   (check-unread-then-close ()
                     (let ((adjustment
                             (gtk:scrolled-window-vadjustment
-                             (desktop-conversation-view-history-scroll conversation))))
+                             (desktop-chat-history-scroll (desktop-conversation-view-history conversation)))))
                       (setf (gtk:adjustment-value adjustment) 0.0d0)
                       (desktop-projection-reset
                        projection
