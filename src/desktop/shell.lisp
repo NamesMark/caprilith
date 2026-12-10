@@ -262,8 +262,6 @@
     (when conversation-view
       (setf (desktop-conversation-view-settings-function conversation-view)
             (lambda () (desktop-shell--show-model-settings shell))))
-    (when operations-view
-      (desktop-operations-view--organize operations-view))
     (setf (desktop-shell-layout shell)
           (desktop-shell-layout-create
            :root            widget

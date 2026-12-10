@@ -164,6 +164,7 @@
     test-desktop-capabilities-argument-validation
     test-desktop-capabilities-console-launch
     test-desktop-operations-pages
+    test-desktop-operations-direct-pages
     test-desktop-capabilities-admission
     test-desktop-capabilities-stale-and-close
     test-desktop-launcher-single-instance

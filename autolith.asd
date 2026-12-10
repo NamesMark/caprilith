@@ -704,6 +704,7 @@
                             (:file "src/desktop/conversation-intents")
                             (:file "src/desktop/mutation-view")
                             (:file "src/desktop/operations-view")
+                            (:file "src/desktop/operations-jobs")
                             (:file "src/desktop/shell-layout")
                             (:file "src/desktop/shell")
                             (:file "src/desktop/application")

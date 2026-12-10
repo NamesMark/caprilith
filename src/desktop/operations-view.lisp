@@ -35,6 +35,10 @@
   avatar
   widget
   tabs
+  jobs-page
+  models-page
+  access-page
+  desktop-page
   approval-widget
   approval-title
   approval-entry
@@ -160,70 +164,6 @@
     (error 'desktop-operations-error
            :message "The desktop could not open the system terminal."))
   t)
-
-(-> desktop-operations-view--organize (desktop-operations-view) null)
-(defun desktop-operations-view--organize (view)
-  "Separate jobs, models, access, and desktop state into scrollable pages."
-  (let ((widget (desktop-operations-view-widget view)))
-    (unless (desktop-operations-view-tabs view)
-      (let* ((notebook (gtk:make-notebook))
-             (jobs     (gtk:make-box :orientation gtk:+orientation-vertical+
-                                     :spacing     10))
-             (models   (gtk:make-box :orientation gtk:+orientation-vertical+
-                                     :spacing     10))
-             (access   (gtk:make-box :orientation gtk:+orientation-vertical+
-                                     :spacing     10))
-             (desktop  (gtk:make-box :orientation gtk:+orientation-vertical+
-                                     :spacing     10))
-             (children (loop for child = (gtk:widget-first-child widget)
-                             then (gtk:widget-next-sibling child)
-                             while child
-                             collect child))
-             (status   (desktop-operations-view-status-label view)))
-        (setf (desktop-operations-view-tabs view) notebook
-              (gtk:widget-name notebook) "desktop-operations-tabs"
-              (gtk:notebook-scrollable-p notebook) t
-              (gtk:widget-hexpand-p notebook) t
-              (gtk:widget-vexpand-p notebook) t
-              (gtk:widget-name desktop) "desktop-controls-page")
-        (dolist (child children)
-          (gtk:box-remove widget child)
-          (unless (=
-                   (cffi:pointer-address
-                    (gir-wrapper:object-pointer child))
-                   (cffi:pointer-address
-                    (gir-wrapper:object-pointer status)))
-            (let ((target
-                    (cond
-                      ((string= (gtk:widget-name child) "desktop-model-list")
-                       models)
-                      ((string= (gtk:widget-name child)
-                                "desktop-permission-options")
-                       access)
-                      ((member (gtk:widget-name child)
-                               '("desktop-reduced-motion"
-                                 "desktop-mutation-view")
-                               :test #'equal)
-                       desktop)
-                      (t
-                       jobs))))
-              (gtk:box-append target child))))
-        (loop for (name page) in (list (list "Jobs" jobs)
-                                       (list "Models" models)
-                                       (list "Access" access)
-                                       (list "Desktop" desktop))
-              do (let ((scroll (gtk:make-scrolled-window)))
-                   (setf (gtk:widget-margin-start page) 12
-                         (gtk:widget-margin-end page) 12
-                         (gtk:widget-margin-top page) 12
-                         (gtk:widget-margin-bottom page) 12
-                         (gtk:widget-vexpand-p scroll) t
-                         (gtk:scrolled-window-child scroll) page)
-                   (gtk:notebook-append-page notebook scroll
-                                              (gtk:make-label :str name))))
-        (gtk:box-append widget notebook)
-        (gtk:box-append widget status))))
-  nil)
 
 (-> desktop-operations-view-show-page (desktop-operations-view keyword) null)
 (defun desktop-operations-view-show-page (view page)
@@ -855,16 +795,10 @@
   "Mount the existing mutation controller's controls on VIEW's Desktop page."
   (setf (desktop-operations-view-mutation-view view) mutation-view)
   (when (and mutation-view
-             (desktop-operations-view-widget view))
-    (let ((target
-            (or
-             (desktop-widget-as
-              (desktop-widget-find-by-name (desktop-operations-view-widget view)
-                                           "desktop-controls-page")
-              "Box")
-             (desktop-operations-view-widget view))))
-      (gtk:box-prepend target
-                       (desktop-mutation-view-widget mutation-view))))
+             (desktop-operations-view-widget view)
+             (desktop-operations-view-desktop-page view))
+    (gtk:box-prepend (desktop-operations-view-desktop-page view)
+                     (desktop-mutation-view-widget mutation-view)))
   nil)
 
 (-> desktop-operations-view-rebind
@@ -953,170 +887,6 @@ arrives, sends nothing."
                    (desktop-operations-view--render view)))))))))))
   nil)
 
-(-> desktop-operations-view--store-transcript
-    (desktop-operations-view &key (:text string) (:offset t) (:complete-p boolean)) null)
-(defun desktop-operations-view--store-transcript
-    (view &key text offset complete-p)
-  "Store one transcript page on VIEW."
-  (setf (desktop-operations-view-transcript-text view) text
-        (desktop-operations-view-transcript-offset view) offset
-        (desktop-operations-view-transcript-complete-p view) complete-p)
-  nil)
-
-(-> desktop-operations-view-open-job (desktop-operations-view string) null)
-(defun desktop-operations-view-open-job (view job-id)
-  "Open JOB-ID and show its first bounded transcript page."
-  (when (and (desktop-operations-view-p view)
-             (non-empty-string-p job-id))
-    (let ((subscription (desktop-operations-view-subscription view))
-          (generation   (desktop-operations-view-generation view)))
-      (desktop-operations-view--post-worker
-       view
-       (lambda ()
-         (handler-case
-             (let ((job (desktop-operations-view--native-value
-                         (desktop-operations-view--call-on
-                          subscription :job job-id)))
-                   (transcript
-                     (desktop-operations-view--native-value
-                      (desktop-operations-view--call-on
-                       subscription :job-transcript job-id
-                       :output :text :offset 0
-                       :limit                       +desktop-operations-transcript-limit+))))
-               (desktop-operations-view--post-main-if-current
-                view generation
-                (lambda ()
-                  (setf (desktop-operations-view-selected-job-id view) job-id)
-                  (desktop-operations-view--store-transcript
-                   view
-                   :text       (or (getf transcript :content) "")
-                   :offset     (or (getf transcript :next-offset) 0)
-                   :complete-p (not (null (getf transcript :complete))))
-                  (desktop-operations-view--set-status
-                   view
-                   (format nil "Opened job ~A (~A)."
-                           job-id (or (getf job :state) "unknown")))
-                  (desktop-operations-view--render view))))
-           (error (condition)
-             (desktop-operations-view--post-main-if-current
-              view generation
-              (lambda ()
-                (desktop-operations-view--set-status
-                 view (princ-to-string condition))))))))))
-  nil)
-
-(-> desktop-operations-view--load-more-transcript
-    (desktop-operations-view) null)
-(defun desktop-operations-view--load-more-transcript (view)
-  "Fetch the transcript page after the one VIEW shows, when the world has more."
-  (let ((job-id       (desktop-operations-view-selected-job-id view))
-        (offset       (desktop-operations-view-transcript-offset view))
-        (subscription (desktop-operations-view-subscription view))
-        (generation   (desktop-operations-view-generation view)))
-    (when (and job-id
-               (not (desktop-operations-view-transcript-complete-p view)))
-      (desktop-operations-view--post-worker
-       view
-       (lambda ()
-         (handler-case
-             (let ((transcript
-                     (desktop-operations-view--native-value
-                      (desktop-operations-view--call-on
-                       subscription :job-transcript job-id
-                       :output :text :offset offset
-                       :limit                       +desktop-operations-transcript-limit+))))
-               (desktop-operations-view--post-main-if-current
-                view generation
-                (lambda ()
-                  (let ((next-offset (or (getf transcript :next-offset) offset)))
-                    (when (> next-offset offset)
-                      (desktop-operations-view--store-transcript
-                       view
-                       :text       (concatenate 'string
-                                                (desktop-operations-view-transcript-text view)
-                                                (or (getf transcript :content) ""))
-                       :offset     next-offset
-                       :complete-p (not (null (getf transcript :complete))))
-                      (desktop-operations-view--render view))))))
-           (error (condition)
-             (desktop-operations-view--post-main-if-current
-              view generation
-              (lambda ()
-                (desktop-operations-view--set-status
-                 view (princ-to-string condition))))))))))
-  nil)
-
-(-> desktop-operations-view-job-send
-    (desktop-operations-view string string &key (:settled-function (option function))) null)
-(defun desktop-operations-view-job-send (view job-id text &key settled-function)
-  "Send TEXT to the job JOB-ID, then report whether the world accepted it to SETTLED-FUNCTION."
-  (when (and (desktop-operations-view-p view)
-             (non-empty-string-p job-id)
-             (stringp text))
-    (let ((subscription (desktop-operations-view-subscription view))
-          (generation   (desktop-operations-view-generation view)))
-      (desktop-operations-view--post-worker
-       view
-       (lambda ()
-         (handler-case
-             (let ((reply (desktop-operations-view--native-value
-                           (desktop-operations-view--call-on
-                            subscription :job-send job-id text))))
-               (unless (getf reply :accepted)
-                 (error 'desktop-operations-error
-                        :message (or (getf reply :reason)
-                                     "The job did not accept the input.")))
-               (desktop-operations-view--post-main-if-current
-                view generation
-                (lambda ()
-                  (setf (desktop-operations-view-selected-job-id view) job-id)
-                  (desktop-operations-view--set-status view "Job input sent.")
-                  (desktop-operations-view--render view)
-                  (when settled-function (funcall settled-function t)))))
-           (error (condition)
-             (desktop-operations-view--post-main-if-current
-              view generation
-              (lambda ()
-                (desktop-operations-view--set-status
-                 view (princ-to-string condition))
-                (when settled-function (funcall settled-function nil))))))))))
-  nil)
-
-(-> desktop-operations-view-job-cancel
-    (desktop-operations-view string &key (:settled-function (option function))) null)
-(defun desktop-operations-view-job-cancel (view job-id &key settled-function)
-  "Cancel the job JOB-ID, then report whether the world accepted it to SETTLED-FUNCTION."
-  (when (and (desktop-operations-view-p view)
-             (non-empty-string-p job-id))
-    (let ((subscription (desktop-operations-view-subscription view))
-          (generation   (desktop-operations-view-generation view)))
-      (desktop-operations-view--post-worker
-       view
-       (lambda ()
-         (handler-case
-             (let ((reply (desktop-operations-view--native-value
-                           (desktop-operations-view--call-on
-                            subscription :job-cancel job-id))))
-               (unless (getf reply :accepted)
-                 (error 'desktop-operations-error
-                        :message "The job did not accept cancellation."))
-               (desktop-operations-view--post-main-if-current
-                view generation
-                (lambda ()
-                  (setf (desktop-operations-view-selected-job-id view) job-id)
-                  (desktop-operations-view--set-status
-                   view "Job cancellation requested.")
-                  (desktop-operations-view--render view)
-                  (when settled-function (funcall settled-function t)))))
-           (error (condition)
-             (desktop-operations-view--post-main-if-current
-              view generation
-              (lambda ()
-                (desktop-operations-view--set-status
-                 view (princ-to-string condition))
-                (when settled-function (funcall settled-function nil))))))))))
-  nil)
-
 (-> desktop-operations-view-set-setting (desktop-operations-view t t) null)
 (defun desktop-operations-view-set-setting (view name value)
   "Set the advertised setting NAME to the advertised VALUE."
@@ -1176,26 +946,6 @@ arrives, sends nothing."
       (desktop-avatar-set-reduced-motion avatar enabled-p)))
   nil)
 
-(-> desktop-operations-view--send-selected-job (desktop-operations-view) null)
-(defun desktop-operations-view--send-selected-job (view)
-  "Send VIEW's job input to its selected job."
-  (let ((job-id (desktop-operations-view-selected-job-id view))
-        (text   (gtk:text-buffer-text
-                 (desktop-operations-view-job-input-buffer view))))
-    (if job-id
-        (desktop-operations-view-job-send view job-id text)
-        (desktop-operations-view--set-status view "Select a job first.")))
-  nil)
-
-(-> desktop-operations-view--cancel-selected-job (desktop-operations-view) null)
-(defun desktop-operations-view--cancel-selected-job (view)
-  "Cancel VIEW's selected job."
-  (let ((job-id (desktop-operations-view-selected-job-id view)))
-    (if job-id
-        (desktop-operations-view-job-cancel view job-id)
-        (desktop-operations-view--set-status view "Select a job first.")))
-  nil)
-
 (-> desktop-operations-view--approval-row-activated
     (desktop-operations-view t) null)
 (defun desktop-operations-view--approval-row-activated (view row)
@@ -1206,16 +956,6 @@ arrives, sends nothing."
                           (desktop-operations-view-approval-values view)))))
     (when entry
       (desktop-operations-view-answer view (first entry) (rest entry))))
-  nil)
-
-(-> desktop-operations-view--job-row-activated (desktop-operations-view t) null)
-(defun desktop-operations-view--job-row-activated (view row)
-  "Open the job ROW names."
-  (let* ((index      (gtk:list-box-row-index row))
-         (identifier (and index
-                          (nth index (desktop-operations-view-job-ids view)))))
-    (when identifier
-      (desktop-operations-view-open-job view identifier)))
   nil)
 
 (-> desktop-operations-view--model-row-activated (desktop-operations-view t) null)
@@ -1242,6 +982,11 @@ arrives, sends nothing."
         (desktop-operations-view-set-setting view name value))))
   nil)
 
+(-> desktop-operations-view--send-selected-job (desktop-operations-view) null)
+(-> desktop-operations-view--cancel-selected-job (desktop-operations-view) null)
+(-> desktop-operations-view--load-more-transcript (desktop-operations-view) null)
+(-> desktop-operations-view--job-row-activated (desktop-operations-view t) null)
+
 (-> desktop-operations-view-create (desktop-subscription) desktop-operations-view)
 (defun desktop-operations-view-create (subscription)
   "Create the GTK operations surface for SUBSCRIPTION."
@@ -1267,7 +1012,16 @@ arrives, sends nothing."
          (model-list            (gtk:make-list-box))
          (permission-list       (gtk:make-list-box))
          (reduced-motion-button (gtk:make-button :label "Reduced motion"))
-         (status                (gtk:make-label :str "")))
+         (status                (gtk:make-label :str ""))
+         (notebook              (gtk:make-notebook))
+         (jobs-page             (gtk:make-box :orientation gtk:+orientation-vertical+
+                                              :spacing     10))
+         (models-page           (gtk:make-box :orientation gtk:+orientation-vertical+
+                                              :spacing     10))
+         (access-page           (gtk:make-box :orientation gtk:+orientation-vertical+
+                                              :spacing     10))
+         (desktop-page          (gtk:make-box :orientation gtk:+orientation-vertical+
+                                              :spacing     10)))
     (setf (gtk:widget-name widget) "desktop-operations-view"
           (gtk:widget-name approval) "desktop-approval-panel"
           (gtk:widget-name approval-title) "desktop-approval-title"
@@ -1285,6 +1039,11 @@ arrives, sends nothing."
           (gtk:widget-name permission-list) "desktop-permission-options"
           (gtk:widget-name reduced-motion-button) "desktop-reduced-motion"
           (gtk:widget-name status) "desktop-operations-status"
+          (gtk:widget-name notebook) "desktop-operations-tabs"
+          (gtk:notebook-scrollable-p notebook) t
+          (gtk:widget-hexpand-p notebook) t
+          (gtk:widget-vexpand-p notebook) t
+          (gtk:widget-name desktop-page) "desktop-controls-page"
           (gtk:label-wrap-p approval-entry) t
           (gtk:label-wrap-p transcript) t
           (gtk:list-box-activate-on-single-click-p approval-options) t
@@ -1301,22 +1060,41 @@ arrives, sends nothing."
     (gtk:box-append approval approval-title)
     (gtk:box-append approval approval-entry)
     (gtk:box-append approval approval-options)
-    (gtk:box-append widget plan-label)
-    (gtk:box-append widget jobs-scroll)
-    (gtk:box-append widget transcript-scroll)
-    (gtk:box-append widget job-input-scroll)
-    (gtk:box-append widget send-button)
-    (gtk:box-append widget cancel-button)
-    (gtk:box-append widget more-button)
-    (gtk:box-append widget model-list)
-    (gtk:box-append widget permission-list)
-    (gtk:box-append widget reduced-motion-button)
+    (gtk:box-append jobs-page plan-label)
+    (gtk:box-append jobs-page jobs-scroll)
+    (gtk:box-append jobs-page transcript-scroll)
+    (gtk:box-append jobs-page job-input-scroll)
+    (gtk:box-append jobs-page send-button)
+    (gtk:box-append jobs-page cancel-button)
+    (gtk:box-append jobs-page more-button)
+    (gtk:box-append models-page model-list)
+    (gtk:box-append access-page permission-list)
+    (gtk:box-append desktop-page reduced-motion-button)
+    (loop for (name page) in (list (list "Jobs" jobs-page)
+                                   (list "Models" models-page)
+                                   (list "Access" access-page)
+                                   (list "Desktop" desktop-page))
+          do (let ((scroll (gtk:make-scrolled-window)))
+               (setf (gtk:widget-margin-start page) 12
+                     (gtk:widget-margin-end page) 12
+                     (gtk:widget-margin-top page) 12
+                     (gtk:widget-margin-bottom page) 12
+                     (gtk:widget-vexpand-p scroll) t
+                     (gtk:scrolled-window-child scroll) page)
+               (gtk:notebook-append-page notebook scroll
+                                          (gtk:make-label :str name))))
+    (gtk:box-append widget notebook)
     (gtk:box-append widget status)
     (let ((view (%make-desktop-operations-view
                  :subscription          subscription
                  :projection            projection
                  :dispatcher            (desktop-main-loop-dispatcher-create)
                  :widget                widget
+                 :tabs                  notebook
+                 :jobs-page             jobs-page
+                 :models-page           models-page
+                 :access-page           access-page
+                 :desktop-page          desktop-page
                  :approval-widget       approval
                  :approval-title        approval-title
                  :approval-entry        approval-entry

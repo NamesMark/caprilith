@@ -119,6 +119,57 @@
         while child
         count t))
 
+(-> desktop-operations-tests--same-widget-p (t t) boolean)
+(defun desktop-operations-tests--same-widget-p (left right)
+  "Return whether LEFT and RIGHT wrap the same GTK object."
+  (and left right
+       (sb-sys:sap= (gobject:object-pointer left)
+                    (gobject:object-pointer right))))
+
+(-> desktop-operations-tests--ancestor-p (t t) boolean)
+(defun desktop-operations-tests--ancestor-p (ancestor widget)
+  "Return whether ANCESTOR is WIDGET itself or one of its GTK parents."
+  (loop for current = widget then (gtk:widget-parent current)
+        while current
+        thereis (desktop-operations-tests--same-widget-p ancestor current)))
+
+(-> desktop-operations-tests--with-direct-pages
+    (desktop-subscription function) null)
+(defun desktop-operations-tests--with-direct-pages (subscription function)
+  "Compose the real desktop objects under the intentional named-lookup failure."
+  (let ((avatar nil))
+    (setf *desktop-operations-tests-checks* nil)
+    (let ((*desktop-application-smoke-test-observer*
+            (lambda (window)
+              (unwind-protect
+                   (test-call-with-function-replacements
+                    (list
+                     (list 'desktop-widget-find-by-name
+                           (lambda (widget name)
+                             (declare (ignore widget))
+                             (error "Intentional desktop-widget-find-by-name use while operations pages are composed: ~A"
+                                    name))))
+                    (lambda ()
+                      (setf avatar
+                            (desktop-avatar-create :reduced-motion-p t))
+                      (let* ((conversation
+                               (desktop-conversation-view-create subscription))
+                             (operations
+                               (desktop-operations-view-create subscription))
+                             (shell
+                               (desktop-shell-create
+                                :avatar            avatar
+                                :conversation-view conversation
+                                :operations-view   operations)))
+                        (funcall function shell conversation operations))))
+                (gtk:window-close window)))))
+      (desktop-application-run :smoke-test-p t))
+    (when avatar
+      (desktop-avatar-destroy avatar))
+    (dolist (entry (nreverse *desktop-operations-tests-checks*))
+      (test-assert (rest entry) (first entry)))
+    nil))
+
 (-> desktop-operations-tests--with-capability-window
     (desktop-subscription function) null)
 (defun desktop-operations-tests--with-capability-window (subscription function)
@@ -1040,7 +1091,6 @@
     (desktop-operations-tests--with-view
      subscription
      (lambda (view)
-       (desktop-operations-view--organize view)
        (let* ((widget  (desktop-operations-view-widget view))
               (notebook (desktop-operations-view-tabs view))
               (pages
@@ -1096,14 +1146,152 @@
                     (gtk:widget-parent
                      (desktop-mutation-view-widget mutation))))
             "mutation controls mount on the Desktop page"))
-         (desktop-operations-view--organize view)
          (desktop-operations-tests--check
           (eql 4 (gtk:notebook-n-pages notebook))
-          "a repeated organization adds no page")
+          "the constructor adds no duplicate page")
          (desktop-operations-tests--check
           (eql 2 (desktop-operations-tests--child-count widget))
-          "a repeated organization adds no notebook or status copy")))))
+          "the constructor adds no duplicate notebook or status copy")))))
   nil)
+
+(-> test-desktop-operations-direct-pages () null)
+(defun test-desktop-operations-direct-pages ()
+  "The operations view constructs four direct pages without a named widget lookup."
+  (let ((subscription (desktop-operations-tests--subscription))
+        (lookup-error nil))
+    (desktop-operations-tests--with-direct-pages
+     subscription
+     (lambda (shell conversation operations)
+       (declare (ignore conversation))
+       (let* ((mutation
+                (%make-desktop-mutation-view
+                 :widget
+                 (gtk:make-box
+                  :orientation gtk:+orientation-vertical+
+                  :spacing     0)))
+              (mutation-widget (desktop-mutation-view-widget mutation)))
+         (setf (gtk:widget-name mutation-widget) "desktop-mutation-view")
+         (handler-case
+             (progn
+               (desktop-operations-view-set-mutation-view operations mutation)
+               (let* ((notebook (desktop-operations-view-tabs operations))
+                      (jobs-page (desktop-operations-view-jobs-page operations))
+                      (models-page (desktop-operations-view-models-page operations))
+                      (access-page (desktop-operations-view-access-page operations))
+                      (desktop-page (desktop-operations-view-desktop-page operations))
+                      (plan (desktop-operations-view-plan-label operations))
+                      (jobs (desktop-operations-view-jobs-list operations))
+                      (transcript
+                        (desktop-operations-view-transcript-label operations))
+                      (input-buffer
+                        (desktop-operations-view-job-input-buffer operations))
+                      (input-scroll
+                        (desktop-widget-as
+                         (nth 3 (loop for child = (gtk:widget-first-child jobs-page)
+                                        then (gtk:widget-next-sibling child)
+                                      while child
+                                      collect child))
+                         "ScrolledWindow")))
+                 (desktop-operations-tests--check
+                  t
+                  "the operation pages compose without desktop-widget-find-by-name")
+                 (desktop-operations-tests--check
+                  (and notebook
+                       (eql 4 (gtk:notebook-n-pages notebook)))
+                  "the operations notebook has four direct pages")
+                 (desktop-operations-view-show-page operations :jobs)
+                 (desktop-operations-tests--check
+                  (eql 0 (gtk:notebook-current-page notebook))
+                  "show-page selects Jobs at index 0")
+                 (desktop-operations-view-show-page operations :models)
+                 (desktop-operations-tests--check
+                  (eql 1 (gtk:notebook-current-page notebook))
+                  "show-page selects Models at index 1")
+                 (desktop-operations-view-show-page operations :access)
+                 (desktop-operations-tests--check
+                  (eql 2 (gtk:notebook-current-page notebook))
+                  "show-page selects Access at index 2")
+                 (desktop-operations-view-show-page operations :desktop)
+                 (desktop-operations-tests--check
+                  (eql 3 (gtk:notebook-current-page notebook))
+                  "show-page selects Desktop at index 3")
+                 (desktop-operations-tests--check
+                  (and (desktop-operations-tests--ancestor-p jobs-page plan)
+                       (desktop-operations-tests--ancestor-p jobs-page jobs)
+                       (desktop-operations-tests--ancestor-p jobs-page transcript)
+                       (desktop-operations-tests--same-widget-p
+                        input-buffer
+                        (gtk:text-view-buffer
+                         (desktop-widget-as
+                          (gtk:scrolled-window-child input-scroll)
+                          "TextView")))
+                       (desktop-operations-tests--ancestor-p jobs-page input-scroll))
+                  "plan, job, transcript, and input controls descend from the direct Jobs page")
+                 (desktop-operations-tests--check
+                  (desktop-operations-tests--ancestor-p
+                   models-page (desktop-operations-view-model-list operations))
+                  "the model list descends from the direct Models page")
+                 (desktop-operations-tests--check
+                  (desktop-operations-tests--ancestor-p
+                   access-page
+                   (desktop-operations-view-permission-list operations))
+                  "the permission list descends from the direct Access page")
+                 (desktop-operations-tests--check
+                  (desktop-operations-tests--ancestor-p
+                   desktop-page
+                   (desktop-operations-view-reduced-motion-button operations))
+                  "the reduced-motion control descends from the direct Desktop page")
+                 (desktop-operations-tests--check
+                  (every (lambda (page)
+                           (and (= 12 (gtk:widget-margin-start page))
+                                (= 12 (gtk:widget-margin-end page))
+                                (= 12 (gtk:widget-margin-top page))
+                                (= 12 (gtk:widget-margin-bottom page))))
+                         (list jobs-page models-page access-page desktop-page))
+                  "all four direct pages keep 12 pixel margins")
+                 (desktop-operations-tests--check
+                  (and (desktop-operations-tests--same-widget-p
+                        desktop-page (gtk:widget-parent mutation-widget))
+                       (desktop-operations-tests--same-widget-p
+                        mutation-widget (gtk:widget-first-child desktop-page))
+                       (eql 1
+                            (loop for child = (gtk:widget-first-child desktop-page)
+                                    then (gtk:widget-next-sibling child)
+                                  while child
+                                  count (desktop-operations-tests--same-widget-p
+                                         mutation-widget child))))
+                  "one synthetic mutation widget is prepended directly to the Desktop page")
+                 (desktop-operations-view-show-page operations :jobs)
+                 (desktop-shell--show-model-settings shell)
+                 (desktop-operations-tests--check
+                  (and (eq :activity (desktop-shell-page shell))
+                       (gtk:widget-visible-p (desktop-shell-activity-page shell))
+                       (eql 1 (gtk:notebook-current-page notebook)))
+                  "Model settings opens Activity and selects the Models page")
+                 (let* ((layout (desktop-shell-layout shell))
+                        (pages (desktop-shell-pages shell))
+                        (activity-scroll (desktop-shell-activity-scroll shell)))
+                   (desktop-shell-layout-apply layout 1920)
+                   (destructuring-bind
+                       (mode gutter activity orientation spacing chat-width)
+                       (desktop-shell-layout-policy 1920 nil)
+                     (declare (ignore mode gutter orientation spacing
+                                      chat-width))
+                     (desktop-operations-tests--check
+                      (and (= 12 (gtk:widget-margin-start pages))
+                           (= 12 (gtk:widget-margin-end pages))
+                           (= activity
+                              (+ (gtk:widget-margin-start pages)
+                                 (gtk:widget-margin-start activity-scroll)))
+                           (= activity
+                              (+ (gtk:widget-margin-end pages)
+                                 (gtk:widget-margin-end activity-scroll))))
+                      "the shell layout owns the outer Activity gutter")))))
+           (error (condition)
+             (setf lookup-error condition))))))
+    (when lookup-error
+      (error lookup-error))
+    nil))
 
 (-> test-desktop-capabilities-admission () null)
 (defun test-desktop-capabilities-admission ()
