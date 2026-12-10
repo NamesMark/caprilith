@@ -308,7 +308,12 @@ Pending work stays scheduled and is scheduled again outside the lock."
 (-> desktop-chat--write-clipboard (t string) null)
 (defun desktop-chat--write-clipboard (widget text)
   "Copy TEXT through WIDGET's regular system clipboard."
-  (gdk:clipboard-set (gtk:widget-clipboard widget) text)
+  (cffi:foreign-funcall-pointer
+   (cffi:foreign-symbol-pointer "gdk_clipboard_set_text")
+   ()
+   :pointer (gobject:object-pointer (gtk:widget-clipboard widget))
+   :string  text
+   :void)
   nil)
 
 (-> desktop-chat-copy-message

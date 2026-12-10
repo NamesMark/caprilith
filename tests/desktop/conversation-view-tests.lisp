@@ -984,6 +984,67 @@
                         "delayed feedback after widget disposal stays silent"))))))
   nil)
 
+(defvar *desktop-conversation-tests-native-clipboard-writes* nil
+  "Calls the fake gdk_clipboard_set_text recorded as (ADDRESS TEXT) lists.")
+
+(cffi:defcallback desktop-conversation-tests--native-clipboard-set-text :void
+    ((clipboard :pointer) (text :string))
+  (push (list (cffi:pointer-address clipboard) text)
+        *desktop-conversation-tests-native-clipboard-writes*))
+
+(-> test-desktop-chat-write-clipboard () null)
+(defun test-desktop-chat-write-clipboard ()
+  "The clipboard writer hands the exact text and widget clipboard to gdk_clipboard_set_text."
+  (let ((text         "caprilith-clipboard-probe-2026-12-10")
+        (subscription (desktop-conversation-tests--subscription)))
+    (desktop-conversation-tests--with-view
+     subscription
+     (lambda (view)
+       (declare (ignore view))
+       (let* ((row            (desktop-chat-message-row (list :role :user :text text)))
+              (button         (and row
+                                   (desktop-widget-find-by-name
+                                    row "desktop-message-copy")))
+              (clipboard      (and button (gtk:widget-clipboard button)))
+              (address        (and clipboard
+                                   (cffi:pointer-address
+                                    (gobject:object-pointer clipboard))))
+              (setter-calls   nil)
+              (symbol-pointer (symbol-function 'cffi:foreign-symbol-pointer)))
+         (setf *desktop-conversation-tests-native-clipboard-writes* nil)
+         (desktop-conversation-tests--check
+          (and button address)
+          "the message row exposes Copy and a widget clipboard")
+         (test-call-with-function-replacements
+          (list
+           (list 'gdk:clipboard-set
+                 (lambda (&rest arguments)
+                   (push arguments setter-calls)
+                   nil))
+           (list 'cffi:foreign-symbol-pointer
+                 (lambda (name &rest arguments)
+                   (if (equal name "gdk_clipboard_set_text")
+                       (cffi:callback
+                        desktop-conversation-tests--native-clipboard-set-text)
+                       (apply symbol-pointer name arguments))))
+           (list 'gtk:timeout-add
+                 (lambda (milliseconds function)
+                   (declare (ignore milliseconds function))
+                   0)))
+          (lambda ()
+            (desktop-conversation-tests--click button)))
+         (desktop-conversation-tests--check
+          (null setter-calls)
+          "the writer never passes Lisp text to the content setter")
+         (desktop-conversation-tests--check
+          (equal (list (list address text))
+                 *desktop-conversation-tests-native-clipboard-writes*)
+          "the writer makes one native text write with the widget clipboard")
+         (desktop-conversation-tests--check
+          (equal "Copied" (desktop-conversation-tests--button-label button))
+          "a successful native write reports Copied")))))
+  nil)
+
 (-> test-desktop-chat-focus-shortcut () null)
 (defun test-desktop-chat-focus-shortcut ()
   "Ctrl+L accepts lock and Shift but rejects other modifiers and keys."
